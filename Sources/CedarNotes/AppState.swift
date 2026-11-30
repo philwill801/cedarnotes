@@ -1,0 +1,327 @@
+import Foundation
+import SwiftUI
+
+/// Central orchestrator: capture, transcription, detection, summaries, speaker splitting.
+@MainActor
+final class AppState: ObservableObject {
+    static let shared = AppState()
+
+    enum RecordingState: Equatable {
+        case idle
+        case starting
+        case recording(meetingId: Int64, startedAt: Date, appName: String)
+    }
+
+    @Published private(set) var recording: RecordingState = .idle
+    @Published var liveYou: String = ""
+    @Published var liveOthers: String = ""
+    @Published var meetings: [Meeting] = []
+    @Published var statusLine: String = ""
+    @Published var importStatus: String = ""
+    @Published var autoDetect: Bool {
+        didSet { UserDefaults.standard.set(autoDetect, forKey: "autoDetect") }
+    }
+    @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
+
+    private let converter = PCMConverter()
+    private var systemAudio: SystemAudioCapture?
+    private var mic: MicCapture?
+    private var youTranscriber: ChannelTranscriber?
+    private var othersTranscriber: ChannelTranscriber?
+    private var manualSession = false
+    private var detectorTimer: Timer?
+    private var candidateStreak = 0
+    private var silenceStreak = 0
+    private var permissionsChecked = false
+
+    private init() {
+        autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
+        reloadMeetings()
+        startDetector()
+    }
+
+    func reloadMeetings() {
+        meetings = Database.shared.meetings()
+    }
+
+    // MARK: - Recording control
+
+    /// Start recording. `manual` means the user clicked start; auto-detect will not stop it.
+    func startRecording(appName: String, manual: Bool) {
+        guard case .idle = recording else { return }
+        manualSession = manual
+        recording = .starting
+        statusLine = "Starting capture…"
+
+        Task {
+            guard await ensurePermissions() else {
+                recording = .idle
+                statusLine = "Permissions missing. See the setup guide (Screen Recording, Microphone, Speech Recognition)."
+                return
+            }
+            let title = MeetingTitle.make(appName: appName)
+            let meetingId = Database.shared.createMeeting(appName: appName, title: title)
+            let startedAt = Date()
+            let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+
+            let sys = SystemAudioCapture(converter: converter)
+            let micCap = MicCapture(converter: converter)
+            let youT = ChannelTranscriber(channel: .you)
+            let othersT = ChannelTranscriber(channel: .others)
+
+            youT.onFinal = { [weak self] text, t in
+                Task { @MainActor in
+                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.you.rawValue, text: text)
+                    self?.liveYou = ""
+                }
+            }
+            youT.onPartial = { [weak self] text in
+                Task { @MainActor in self?.liveYou = text }
+            }
+            othersT.onFinal = { [weak self] text, t in
+                Task { @MainActor in
+                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.others.rawValue, text: text)
+                    self?.liveOthers = ""
+                }
+            }
+            othersT.onPartial = { [weak self] text in
+                Task { @MainActor in self?.liveOthers = text }
+            }
+
+            do {
+                try await sys.start(audioFileURL: audioURL)
+                try micCap.start()
+            } catch {
+                await sys.stop()
+                recording = .idle
+                statusLine = "Could not start capture: \(error.localizedDescription)"
+                return
+            }
+
+            youT.start(meetingStart: startedAt)
+            othersT.start(meetingStart: startedAt)
+            sys.onBuffer = { buffer in othersT.append(buffer) }
+            micCap.onBuffer = { buffer in youT.append(buffer) }
+
+            self.systemAudio = sys
+            self.mic = micCap
+            self.youTranscriber = youT
+            self.othersTranscriber = othersT
+            recording = .recording(meetingId: meetingId, startedAt: startedAt, appName: appName)
+            statusLine = manual ? "Recording (manual)" : "Recording \(appName)"
+            reloadMeetings()
+        }
+    }
+
+    func stopRecording() {
+        guard case let .recording(meetingId, _, _) = recording else { return }
+        recording = .idle
+        statusLine = "Finishing up…"
+
+        let sys = systemAudio
+        let micCap = mic
+        let youT = youTranscriber
+        let othersT = othersTranscriber
+        systemAudio = nil
+        mic = nil
+        youTranscriber = nil
+        othersTranscriber = nil
+        manualSession = false
+        liveYou = ""
+        liveOthers = ""
+
+        Task {
+            micCap?.stop()
+            await sys?.stop()
+            // Signal end of audio, then give final recognition results a moment to land.
+            youT?.endAudio()
+            othersT?.endAudio()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            youT?.stop()
+            othersT?.stop()
+            Database.shared.endMeeting(id: meetingId)
+            reloadMeetings()
+            statusLine = ""
+            await postProcess(meetingId: meetingId)
+        }
+    }
+
+    /// Summary + speaker split after a meeting ends.
+    func postProcess(meetingId: Int64) async {
+        workingOnMeeting.insert(meetingId)
+        defer {
+            workingOnMeeting.remove(meetingId)
+            reloadMeetings()
+        }
+
+        // Speaker split (only if the one-time diarization setup was run).
+        if SpeakerSplitter.isReady() {
+            let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            do {
+                _ = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: audioURL)
+                reloadMeetings()
+            } catch {
+                NSLog("CedarNotes: speaker split failed: \(error.localizedDescription)")
+            }
+        }
+
+        // Summary
+        let transcript = Database.shared.transcript(meetingId: meetingId)
+        let outcome = await Summarizer.summarize(transcript: transcript)
+        switch outcome {
+        case .text(let summary):
+            Database.shared.setSummary(meetingId: meetingId, summary: summary)
+        case .unavailable(let reason):
+            NSLog("CedarNotes: summary unavailable: \(reason)")
+            Database.shared.setSummary(meetingId: meetingId, summary: "")
+        }
+    }
+
+    func summarize(meetingId: Int64) {
+        workingOnMeeting.insert(meetingId)
+        Task {
+            defer {
+                workingOnMeeting.remove(meetingId)
+                reloadMeetings()
+            }
+            let transcript = Database.shared.transcript(meetingId: meetingId)
+            if case let .text(summary) = await Summarizer.summarize(transcript: transcript) {
+                Database.shared.setSummary(meetingId: meetingId, summary: summary)
+            }
+        }
+    }
+
+    func splitSpeakers(meetingId: Int64) {
+        workingOnMeeting.insert(meetingId)
+        Task {
+            defer {
+                workingOnMeeting.remove(meetingId)
+                reloadMeetings()
+            }
+            let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            _ = try? await SpeakerSplitter.split(meetingId: meetingId, audioURL: audioURL)
+        }
+    }
+
+    func renameSpeaker(meetingId: Int64, from: String, to: String) {
+        let trimmed = to.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != from else { return }
+        Database.shared.relabelSegments(meetingId: meetingId, from: from, to: trimmed)
+        reloadMeetings()
+    }
+
+    func delete(meetingId: Int64) {
+        Database.shared.deleteMeeting(id: meetingId)
+        let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+        try? FileManager.default.removeItem(at: audioURL)
+        reloadMeetings()
+    }
+
+    // MARK: - Import (old Granola / Zoom notes)
+
+    func importNotes(urls: [URL]) {
+        importStatus = "Importing…"
+        let imported = NotesImporter.collect(from: urls)
+        var added = 0
+        var skipped = 0
+        for meeting in imported {
+            if Database.shared.meetingExists(title: meeting.title, startedAt: meeting.date) {
+                skipped += 1
+                continue
+            }
+            let id = Database.shared.createImportedMeeting(
+                title: meeting.title,
+                appName: meeting.appName,
+                startedAt: meeting.date,
+                endedAt: meeting.endDate
+            )
+            for segment in meeting.segments {
+                Database.shared.addSegment(meetingId: id, t: segment.t, channel: segment.channel, text: segment.text)
+            }
+            if let note = meeting.noteText, !note.isEmpty {
+                Database.shared.setSummary(meetingId: id, summary: String(note.prefix(6000)))
+            }
+            added += 1
+        }
+        if imported.isEmpty {
+            importStatus = "No importable notes found there."
+        } else {
+            var parts = ["Imported \(added) \(added == 1 ? "meeting" : "meetings")"]
+            if skipped > 0 { parts.append("\(skipped) already in library") }
+            importStatus = parts.joined(separator: ", ")
+        }
+        reloadMeetings()
+    }
+
+    func importGranolaCache() {
+        if let url = NotesImporter.defaultGranolaCacheURL { importNotes(urls: [url]) }
+    }
+
+    func importZoomFolder() {
+        if let url = NotesImporter.defaultZoomFolderURL { importNotes(urls: [url]) }
+    }
+
+    // MARK: - Permissions
+
+    private func ensurePermissions() async -> Bool {
+        if permissionsChecked { return true }
+        let screenOK = await SystemAudioCapture.requestPermission()
+        guard screenOK else { return false }
+        let micOK = await MicCapture.requestPermission()
+        guard micOK else { return false }
+        let speech = await ChannelTranscriber.requestAuthorization()
+        guard speech == .authorized else { return false }
+        permissionsChecked = true
+        return true
+    }
+
+    // MARK: - Auto detection
+
+    private func startDetector() {
+        detectorTimer?.invalidate()
+        detectorTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.detectorTick() }
+        }
+    }
+
+    private func detectorTick() {
+        guard autoDetect else { return }
+        switch recording {
+        case .idle:
+            let detection = MeetingDetector.check()
+            if detection.active {
+                candidateStreak += 1
+                silenceStreak = 0
+                // ~10 seconds of sustained call activity before auto-starting.
+                if candidateStreak >= 2 {
+                    candidateStreak = 0
+                    startRecording(appName: detection.appName, manual: false)
+                }
+            } else {
+                candidateStreak = 0
+            }
+        case .recording:
+            guard !manualSession else { return }
+            let detection = MeetingDetector.check()
+            if detection.active {
+                silenceStreak = 0
+            } else {
+                silenceStreak += 1
+                // ~30 seconds after the call ends, stop automatically.
+                if silenceStreak >= 6 {
+                    silenceStreak = 0
+                    stopRecording()
+                }
+            }
+        case .starting:
+            break
+        }
+    }
+}
+
+enum MeetingTitle {
+    static func make(appName: String) -> String {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
+        return appName.isEmpty ? "Meeting \(stamp)" : "\(appName) call, \(stamp)"
+    }
+}

@@ -1,0 +1,314 @@
+import Foundation
+import SQLite3
+
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+struct Meeting: Identifiable, Hashable {
+    let id: Int64
+    var startedAt: Date
+    var endedAt: Date?
+    var appName: String
+    var title: String
+    var summary: String
+    var status: String // "recording", "done"
+}
+
+struct Segment: Identifiable, Hashable {
+    let id: Int64
+    let meetingId: Int64
+    var t: TimeInterval // seconds relative to meeting start
+    var channel: String // "You", "Others", or "Speaker N"
+    var text: String
+}
+
+struct SearchHit: Identifiable, Hashable {
+    let id: Int64
+    let meetingId: Int64
+    let meetingTitle: String
+    let meetingStartedAt: Date
+    let channel: String
+    let t: TimeInterval
+    let snippet: String
+}
+
+final class Database {
+    static let shared = Database()
+    private var db: OpaquePointer?
+
+    private init() {
+        let dir = Database.storageDirectory()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("cedarnotes.sqlite").path
+        if sqlite3_open(path, &db) != SQLITE_OK {
+            NSLog("CedarNotes: failed to open database at \(path)")
+            db = nil
+            return
+        }
+        exec("PRAGMA foreign_keys = ON;")
+        migrate()
+    }
+
+    static func storageDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("CedarNotes", isDirectory: true)
+    }
+
+    static func audioDirectory() -> URL {
+        let dir = storageDirectory().appendingPathComponent("audio", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func exec(_ sql: String) {
+        var err: UnsafeMutablePointer<Int8>?
+        if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
+            if let err { NSLog("CedarNotes DB error: \(String(cString: err)) for \(sql)") }
+            sqlite3_free(err)
+        }
+    }
+
+    private func migrate() {
+        exec("""
+        CREATE TABLE IF NOT EXISTS meetings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at REAL NOT NULL,
+            ended_at REAL,
+            app_name TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'recording'
+        );
+        """)
+        exec("""
+        CREATE TABLE IF NOT EXISTS segments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            t REAL NOT NULL,
+            channel TEXT NOT NULL,
+            text TEXT NOT NULL
+        );
+        """)
+        exec("CREATE INDEX IF NOT EXISTS idx_segments_meeting ON segments(meeting_id, t);")
+        exec("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+            text,
+            content='segments',
+            content_rowid='id'
+        );
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS segments_ai AFTER INSERT ON segments BEGIN
+            INSERT INTO segments_fts(rowid, text) VALUES (new.id, new.text);
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
+            INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS segments_au AFTER UPDATE ON segments BEGIN
+            INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
+            INSERT INTO segments_fts(rowid, text) VALUES (new.id, new.text);
+        END;
+        """)
+        exec("""
+        CREATE TABLE IF NOT EXISTS speakers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT ''
+        );
+        """)
+    }
+
+    @discardableResult
+    func createMeeting(appName: String, title: String) -> Int64 {
+        let stmt = prepare("INSERT INTO meetings (started_at, app_name, title, status) VALUES (?, ?, ?, 'recording');")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+        bindText(stmt, 2, appName)
+        bindText(stmt, 3, title)
+        if sqlite3_step(stmt) != SQLITE_DONE { NSLog("CedarNotes: createMeeting failed") }
+        return sqlite3_last_insert_rowid(db)
+    }
+
+    func endMeeting(id: Int64) {
+        let stmt = prepare("UPDATE meetings SET ended_at = ?, status = 'done' WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+        sqlite3_bind_int64(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func addSegment(meetingId: Int64, t: TimeInterval, channel: String, text: String) {
+        let stmt = prepare("INSERT INTO segments (meeting_id, t, channel, text) VALUES (?, ?, ?, ?);")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, meetingId)
+        sqlite3_bind_double(stmt, 2, t)
+        bindText(stmt, 3, channel)
+        bindText(stmt, 4, text)
+        if sqlite3_step(stmt) != SQLITE_DONE { NSLog("CedarNotes: addSegment failed") }
+    }
+
+    func updateSegmentLabel(id: Int64, to label: String) {
+        let stmt = prepare("UPDATE segments SET channel = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, label)
+        sqlite3_bind_int64(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func relabelSegments(meetingId: Int64, from: String, to: String) {
+        let stmt = prepare("UPDATE segments SET channel = ? WHERE meeting_id = ? AND channel = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, to)
+        sqlite3_bind_int64(stmt, 2, meetingId)
+        bindText(stmt, 3, from)
+        sqlite3_step(stmt)
+    }
+
+    func setSummary(meetingId: Int64, summary: String) {
+        let stmt = prepare("UPDATE meetings SET summary = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, summary)
+        sqlite3_bind_int64(stmt, 2, meetingId)
+        sqlite3_step(stmt)
+    }
+
+    func deleteMeeting(id: Int64) {
+        let stmt = prepare("DELETE FROM meetings WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, id)
+        sqlite3_step(stmt)
+    }
+
+    /// Create an already-finished meeting from an import (Granola/Zoom/notes).
+    @discardableResult
+    func createImportedMeeting(title: String, appName: String, startedAt: Date, endedAt: Date?) -> Int64 {
+        let stmt = prepare("INSERT INTO meetings (started_at, ended_at, app_name, title, status) VALUES (?, ?, ?, ?, 'done');")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, startedAt.timeIntervalSince1970)
+        if let endedAt {
+            sqlite3_bind_double(stmt, 2, endedAt.timeIntervalSince1970)
+        } else {
+            sqlite3_bind_null(stmt, 2)
+        }
+        bindText(stmt, 3, appName)
+        bindText(stmt, 4, title)
+        sqlite3_step(stmt)
+        return sqlite3_last_insert_rowid(db)
+    }
+
+    /// True when a meeting with the same title and start (within a minute) exists.
+    func meetingExists(title: String, startedAt: Date) -> Bool {
+        let stmt = prepare("SELECT COUNT(*) FROM meetings WHERE title = ? AND ABS(started_at - ?) < 60;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, title)
+        sqlite3_bind_double(stmt, 2, startedAt.timeIntervalSince1970)
+        return sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0
+    }
+
+    func meetings() -> [Meeting] {
+        let stmt = prepare("SELECT id, started_at, ended_at, app_name, title, summary, status FROM meetings ORDER BY started_at DESC;")
+        defer { sqlite3_finalize(stmt) }
+        var out: [Meeting] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = sqlite3_column_int64(stmt, 0)
+            let started = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1))
+            let ended: Date? = sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+            out.append(Meeting(
+                id: id,
+                startedAt: started,
+                endedAt: ended,
+                appName: columnText(stmt, 3),
+                title: columnText(stmt, 4),
+                summary: columnText(stmt, 5),
+                status: columnText(stmt, 6)
+            ))
+        }
+        return out
+    }
+
+    func segments(meetingId: Int64) -> [Segment] {
+        let stmt = prepare("SELECT id, meeting_id, t, channel, text FROM segments WHERE meeting_id = ? ORDER BY t, id;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, meetingId)
+        var out: [Segment] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(Segment(
+                id: sqlite3_column_int64(stmt, 0),
+                meetingId: sqlite3_column_int64(stmt, 1),
+                t: sqlite3_column_double(stmt, 2),
+                channel: columnText(stmt, 3),
+                text: columnText(stmt, 4)
+            ))
+        }
+        return out
+    }
+
+    func transcript(meetingId: Int64) -> String {
+        segments(meetingId: meetingId).map { seg in
+            "[\(Database.formatClock(seg.t))] \(seg.channel): \(seg.text)"
+        }.joined(separator: "\n")
+    }
+
+    func search(_ query: String, limit: Int = 50) -> [SearchHit] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let terms = trimmed.split { $0 == " " || $0 == "\n" }.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        let match = terms.joined(separator: " ")
+        let sql = """
+        SELECT s.id, s.meeting_id, m.title, m.started_at, s.channel, s.t,
+               snippet(segments_fts, 0, '[', ']', '…', 12)
+        FROM segments_fts
+        JOIN segments s ON s.id = segments_fts.rowid
+        JOIN meetings m ON m.id = s.meeting_id
+        WHERE segments_fts MATCH ?
+        ORDER BY rank
+        LIMIT ?;
+        """
+        let stmt = prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, match)
+        sqlite3_bind_int(stmt, 2, Int32(limit))
+        var out: [SearchHit] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(SearchHit(
+                id: sqlite3_column_int64(stmt, 0),
+                meetingId: sqlite3_column_int64(stmt, 1),
+                meetingTitle: columnText(stmt, 2),
+                meetingStartedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+                channel: columnText(stmt, 4),
+                t: sqlite3_column_double(stmt, 5),
+                snippet: columnText(stmt, 6)
+            ))
+        }
+        return out
+    }
+
+    static func formatClock(_ t: TimeInterval) -> String {
+        let total = max(0, Int(t))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    // MARK: - helpers
+
+    private func prepare(_ sql: String) -> OpaquePointer? {
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK {
+            NSLog("CedarNotes: prepare failed: \(sql)")
+        }
+        return stmt
+    }
+
+    private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
+        sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
+    }
+
+    private func columnText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        guard let c = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: c)
+    }
+}

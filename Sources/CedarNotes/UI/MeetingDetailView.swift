@@ -1,0 +1,284 @@
+import SwiftUI
+
+struct MeetingDetailView: View {
+    @EnvironmentObject private var state: AppState
+    let meeting: Meeting
+
+    @State private var segments: [Segment] = []
+    @State private var renameFrom: String?
+    @State private var renameTo: String = ""
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(segments) { segment in
+                        TranscriptRow(segment: segment)
+                    }
+                    if meeting.id == currentRecordingId {
+                        if !state.liveYou.isEmpty {
+                            TranscriptRow(channel: "You", t: nil, text: state.liveYou, live: true)
+                        }
+                        if !state.liveOthers.isEmpty {
+                            TranscriptRow(channel: "Others", t: nil, text: state.liveOthers, live: true)
+                        }
+                    }
+                    if segments.isEmpty && meeting.id != currentRecordingId {
+                        Text("No transcript captured for this meeting.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 40)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+        }
+        .onAppear(perform: reload)
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+            if meeting.id == currentRecordingId || state.workingOnMeeting.contains(meeting.id) {
+                reload()
+            }
+        }
+        .alert("Rename \(renameFrom ?? "")", isPresented: renameAlertPresented) {
+            TextField("Name", text: $renameTo)
+            Button("Rename") {
+                if let from = renameFrom {
+                    state.renameSpeaker(meetingId: meeting.id, from: from, to: renameTo)
+                    reload()
+                }
+                renameFrom = nil
+                renameTo = ""
+            }
+            Button("Cancel", role: .cancel) {
+                renameFrom = nil
+                renameTo = ""
+            }
+        } message: {
+            Text("Applies to this meeting's transcript.")
+        }
+    }
+
+    private var currentRecordingId: Int64? {
+        if case let .recording(id, _, _) = state.recording { return id }
+        return nil
+    }
+
+    private var renameAlertPresented: Binding<Bool> {
+        Binding(
+            get: { renameFrom != nil },
+            set: { if !$0 { renameFrom = nil } }
+        )
+    }
+
+    private var speakers: [String] {
+        var seen: [String] = []
+        for segment in segments where !seen.contains(segment.channel) {
+            seen.append(segment.channel)
+        }
+        return seen
+    }
+
+    private var processing: Bool {
+        state.workingOnMeeting.contains(meeting.id)
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                AppBubble(appName: meeting.appName, size: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(meeting.title)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(2)
+                    HStack(spacing: 8) {
+                        Text(meeting.startedAt.formatted(date: .abbreviated, time: .shortened))
+                        if let duration = meeting.durationText {
+                            Text("· \(duration)")
+                        }
+                        if !meeting.appName.isEmpty && meeting.appName != "Manual" {
+                            Text("· \(meeting.appName)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+
+                if meeting.status == "recording" {
+                    StatusPill(text: "Recording", color: .red, pulsing: true)
+                } else if processing {
+                    StatusPill(text: "Processing", color: CedarTheme.accent, pulsing: true)
+                }
+
+                Button {
+                    copyTranscript()
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Copy the full transcript")
+
+                Menu {
+                    Button("Summarize again") { state.summarize(meetingId: meeting.id) }
+                    if SpeakerSplitter.isReady() {
+                        Button("Split speakers again") { state.splitSpeakers(meetingId: meeting.id) }
+                    }
+                    Divider()
+                    Button("Delete meeting", role: .destructive) { state.delete(meetingId: meeting.id) }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24)
+            }
+
+            if !speakers.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(speakers, id: \.self) { speaker in
+                        Button {
+                            guard speaker != "You" else { return }
+                            renameFrom = speaker
+                            renameTo = ""
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(CedarTheme.speakerColor(speaker))
+                                    .frame(width: 8, height: 8)
+                                Text(speaker)
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                CedarTheme.speakerColor(speaker).opacity(0.10),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(speaker == "You" ? "That's you" : "Click to rename this speaker")
+                    }
+                }
+            }
+
+            if !meeting.summary.isEmpty {
+                summaryCard
+            } else if meeting.status != "recording" && !segments.isEmpty {
+                HStack(spacing: 8) {
+                    if processing {
+                        ProgressView().controlSize(.small)
+                        Text("Summarizing on-device…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button {
+                            state.summarize(meetingId: meeting.id)
+                        } label: {
+                            Label("Summarize", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(CedarTheme.accent)
+                        Text("Runs on this Mac, nothing is uploaded.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("Summary", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CedarTheme.accent)
+            Text(meeting.summary)
+                .font(.callout)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(13)
+        .background(CedarTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(CedarTheme.accentEdge, lineWidth: 1)
+        )
+    }
+
+    private func reload() {
+        segments = Database.shared.segments(meetingId: meeting.id)
+    }
+
+    private func copyTranscript() {
+        let text = Database.shared.transcript(meetingId: meeting.id)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            copied = false
+        }
+    }
+}
+
+private struct TranscriptRow: View {
+    let channel: String
+    let t: TimeInterval?
+    let text: String
+    var live: Bool = false
+
+    init(segment: Segment) {
+        self.channel = segment.channel
+        self.t = segment.t
+        self.text = segment.text
+        self.live = false
+    }
+
+    init(channel: String, t: TimeInterval?, text: String, live: Bool) {
+        self.channel = channel
+        self.t = t
+        self.text = text
+        self.live = live
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            SpeakerAvatar(name: channel)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(channel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CedarTheme.speakerColor(channel))
+                    if let t {
+                        Text(Database.formatClock(t))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    if live {
+                        Text("live")
+                            .font(.caption2.italic())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(text)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .opacity(live ? 0.6 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}

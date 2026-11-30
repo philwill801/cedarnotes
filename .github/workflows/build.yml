@@ -1,0 +1,27 @@
+name: macOS build and test
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CedarNotes.app (full Swift compile)
+        run: bash build.sh
+
+      - name: Run importer test suite
+        run: bash tests/run-tests.sh
+
+      - name: Check diarization helper parses on macOS Python
+        run: |
+          python3 Resources/diarize.py 2>&1 | grep -q "usage: diarize.py"
+
+      - name: Upload CedarNotes.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: CedarNotes-app
+          path: CedarNotes.app

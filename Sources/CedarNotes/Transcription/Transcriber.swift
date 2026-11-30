@@ -1,0 +1,110 @@
+import Foundation
+import Speech
+import AVFoundation
+
+/// One live transcription channel ("You" or "Others") backed by Apple's on-device Speech framework.
+final class ChannelTranscriber {
+    enum Channel: String {
+        case you = "You"
+        case others = "Others"
+    }
+
+    let channel: Channel
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var meetingStart: Date = Date()
+    private var stopped = false
+
+    /// Finalized utterances: (text, seconds since meeting start)
+    var onFinal: (String, TimeInterval) -> Void = { _, _ in }
+    /// Latest partial utterance for the live view.
+    var onPartial: (String) -> Void = { _ in }
+
+    static var onDeviceSupported: Bool {
+        SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition ?? false
+    }
+
+    init(channel: Channel) {
+        self.channel = channel
+    }
+
+    static func requestAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { status in
+                cont.resume(returning: status)
+            }
+        }
+    }
+
+    func start(meetingStart: Date) {
+        self.meetingStart = meetingStart
+        stopped = false
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        guard let recognizer, recognizer.isAvailable else {
+            NSLog("CedarNotes: speech recognizer unavailable")
+            return
+        }
+        self.recognizer = recognizer
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        if #available(macOS 13, *) {
+            request.addsPunctuation = true
+        }
+        self.request = request
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self, !self.stopped else { return }
+            if let result {
+                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                let t = Date().timeIntervalSince(self.meetingStart)
+                if result.isFinal {
+                    self.onFinal(text, t)
+                } else {
+                    self.onPartial(text)
+                }
+            }
+            if error != nil {
+                // Recognition tasks end after long silences; restart to keep listening.
+                self.restart()
+            }
+        }
+    }
+
+    private func restart() {
+        guard !stopped else { return }
+        let startDate = meetingStart
+        stopTaskOnly()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.start(meetingStart: startDate)
+        }
+    }
+
+    /// Signal end of audio; final results arrive asynchronously.
+    func endAudio() {
+        request?.endAudio()
+    }
+
+    private func stopTaskOnly() {
+        request?.endAudio()
+        task?.cancel()
+        task = nil
+        request = nil
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard !stopped else { return }
+        request?.append(buffer)
+    }
+
+    /// Flush and finish. Call endAudio() first and wait ~1s so final results land.
+    func stop() {
+        stopped = true
+        task?.cancel()
+        task = nil
+        request = nil
+    }
+}

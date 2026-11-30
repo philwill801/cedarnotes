@@ -1,0 +1,41 @@
+#!/bin/bash
+# Build CedarNotes.app. Needs only Xcode Command Line Tools (xcode-select --install).
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+if ! command -v swift >/dev/null 2>&1; then
+    echo "Swift not found. Install the Xcode Command Line Tools first:"
+    echo "    xcode-select --install"
+    exit 1
+fi
+
+echo "==> Building (this can take a couple of minutes the first time)"
+swift build -c release
+
+APP="CedarNotes.app"
+echo "==> Assembling $APP"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp .build/release/CedarNotes "$APP/Contents/MacOS/"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/diarize.py "$APP/Contents/Resources/"
+cp Resources/setup-diarization.sh "$APP/Contents/Resources/"
+chmod +x "$APP/Contents/Resources/setup-diarization.sh"
+
+if [ -d Resources/AppIcon.iconset ] && command -v iconutil >/dev/null 2>&1; then
+    echo "==> Building app icon"
+    iconutil -c icns Resources/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+fi
+
+# Re-sign after all resources are in place so the icon is covered.
+echo "==> Signing (ad-hoc, for this Mac only)"
+codesign --force --deep --sign - "$APP"
+
+echo ""
+echo "Done. Next:"
+echo "  1. Move CedarNotes.app to /Applications (or keep it here)"
+echo "  2. Open it. macOS will ask for Screen Recording, Microphone, and"
+echo "     Speech Recognition permissions; approve each one."
+echo "  3. Optional, for 'who said what' speaker labels:"
+echo "     bash CedarNotes.app/Contents/Resources/setup-diarization.sh"

@@ -1,0 +1,11 @@
+---
+id: abc123
+created: 2026-11-18T15:00:00Z
+tags: [investors]
+---
+
+# Investor call with Alpine Ventures
+
+They asked about our churn numbers and the path to $5M ARR.
+
+Action items: send the data room link, schedule a follow-up for December.

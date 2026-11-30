@@ -1,0 +1,7 @@
+.build/
+CedarNotes.app/
+*.zip
+.DS_Store
+Resources/models/
+__pycache__/
+*.pyc

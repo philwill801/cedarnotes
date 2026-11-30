@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>CedarNotes</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.cedarnotes.app</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>CedarNotes</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.3.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CedarNotes records your microphone during meetings so your side of the call is transcribed.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>CedarNotes transcribes meetings on this Mac using on-device speech recognition. Audio never leaves this Mac.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>CedarNotes captures system audio during meetings so the other people on the call are transcribed. Only audio is captured, never your screen content.</string>
+</dict>
+</plist>
