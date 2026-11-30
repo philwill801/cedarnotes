@@ -15,8 +15,29 @@ final class SpeakerSplitter {
         case noAudio
     }
 
+    /// Where setup-diarization.sh installs the private venv and models.
+    static var diarizationDir: URL {
+        Database.storageDirectory().appendingPathComponent("diarization", isDirectory: true)
+    }
+
+    static var modelDir: URL {
+        diarizationDir.appendingPathComponent("models", isDirectory: true)
+    }
+
+    /// Python to run the helper with: CedarNotes' private venv when set up,
+    /// else the system Python (which then needs a user-level sherpa-onnx).
+    static func pythonURL() -> URL? {
+        let venv = diarizationDir.appendingPathComponent("venv/bin/python3")
+        if FileManager.default.fileExists(atPath: venv.path) { return venv }
+        let system = URL(fileURLWithPath: "/usr/bin/python3")
+        return FileManager.default.fileExists(atPath: system.path) ? system : nil
+    }
+
     static func isReady() -> Bool {
         helperURL() != nil
+            && pythonURL() != nil
+            && FileManager.default.fileExists(atPath: modelDir.appendingPathComponent("segmentation.onnx").path)
+            && FileManager.default.fileExists(atPath: modelDir.appendingPathComponent("embedding.onnx").path)
     }
 
     /// Run diarization for a finished meeting. Returns the distinct speaker labels applied.
@@ -27,9 +48,13 @@ final class SpeakerSplitter {
         let outURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId)-diarization.json")
         defer { try? FileManager.default.removeItem(at: outURL) }
 
+        guard let python = pythonURL() else { throw SplitError.helperMissing }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.executableURL = python
         process.arguments = [helper.path, audioURL.path, outURL.path]
+        var env = ProcessInfo.processInfo.environment
+        env["CEDARNOTES_MODEL_DIR"] = modelDir.path
+        process.environment = env
         let errPipe = Pipe()
         process.standardError = errPipe
         try process.run()

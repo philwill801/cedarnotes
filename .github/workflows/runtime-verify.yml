@@ -35,7 +35,10 @@ jobs:
           say -v "$V2" -o "$T/b2.aiff" "Sounds good, talk then."
           for f in a1 b1 a2 b2; do afconvert -f WAVE -d LEI16 --samplerate 16000 "$T/$f.aiff" "$T/$f.wav"; done
           python3 tests/make_two_speaker_call.py "$T/call.wav" "$T/a1.wav" "$T/b1.wav" "$T/a2.wav" "$T/b2.wav"
-          python3 Resources/diarize.py "$T/call.wav" "$T/diar.json"
+          PY="$HOME/Library/Application Support/CedarNotes/diarization/venv/bin/python3"
+          [ -x "$PY" ] || PY=/usr/bin/python3
+          echo "Running diarize.py with $PY (the same python the app would use)"
+          "$PY" Resources/diarize.py "$T/call.wav" "$T/diar.json"
           cat "$T/diar.json"
           python3 tests/check_diarization.py "$T/diar.json"
 

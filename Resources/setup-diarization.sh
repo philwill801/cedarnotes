@@ -1,14 +1,28 @@
 #!/bin/bash
 # CedarNotes one-time setup for per-speaker labels ("who said what").
 # Everything here is free and open source; nothing is sent anywhere.
+#
+# Installs into ~/Library/Application Support/CedarNotes/diarization:
+#   venv/    a private Python environment (no system/Homebrew Python changes,
+#            no PEP 668 conflicts)
+#   models/  the two ONNX model files diarize.py needs
 set -euo pipefail
 
-APP_RESOURCES="$(cd "$(dirname "$0")" && pwd)"
-MODEL_DIR="$APP_RESOURCES/models"
+BASE="$HOME/Library/Application Support/CedarNotes/diarization"
+MODEL_DIR="$BASE/models"
+VENV="$BASE/venv"
 mkdir -p "$MODEL_DIR"
 
-echo "==> Installing sherpa-onnx (open source, Apache-2.0) for the current user"
-python3 -m pip install --user --upgrade sherpa-onnx
+PYBIN="$(command -v python3)"
+[ -x /usr/bin/python3 ] && PYBIN=/usr/bin/python3
+echo "==> Using $PYBIN"
+
+if [ ! -x "$VENV/bin/python3" ]; then
+    echo "==> Creating CedarNotes' private Python environment"
+    "$PYBIN" -m venv "$VENV"
+fi
+echo "==> Installing sherpa-onnx (open source, Apache-2.0)"
+"$VENV/bin/pip" install --quiet --upgrade sherpa-onnx
 
 # Segmentation model (who is speaking when) from k2-fsa's speaker-segmentation-models release
 if [ ! -f "$MODEL_DIR/segmentation.onnx" ]; then

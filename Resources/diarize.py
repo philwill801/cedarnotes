@@ -26,12 +26,26 @@ def main() -> int:
 
     import os
     here = os.path.dirname(os.path.abspath(__file__))
-    model_dir = os.environ.get("CEDARNOTES_MODEL_DIR", os.path.join(here, "models"))
+    candidates = [
+        os.environ.get("CEDARNOTES_MODEL_DIR"),
+        os.path.join(here, "models"),
+        os.path.expanduser("~/Library/Application Support/CedarNotes/diarization/models"),
+    ]
+    model_dir = next(
+        (
+            d
+            for d in candidates
+            if d
+            and os.path.exists(os.path.join(d, "segmentation.onnx"))
+            and os.path.exists(os.path.join(d, "embedding.onnx"))
+        ),
+        None,
+    )
+    if model_dir is None:
+        print("Model files missing. Run setup-diarization.sh.", file=sys.stderr)
+        return 4
     segmentation = os.path.join(model_dir, "segmentation.onnx")
     embedding = os.path.join(model_dir, "embedding.onnx")
-    if not (os.path.exists(segmentation) and os.path.exists(embedding)):
-        print(f"Model files missing in {model_dir}. Run setup-diarization.sh.", file=sys.stderr)
-        return 4
 
     # sherpa-onnx >= 1.11 names these OfflineSpeakerDiarization*; older
     # versions used SpeakerDiarization*. Support both.
