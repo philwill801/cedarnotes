@@ -53,9 +53,12 @@ enum SelfTest {
         }
         let stored = Database.shared.meetings()
         check("store: meetings persisted in SQLite", stored.count == added && added > 0, "\(stored.count) of \(added)")
+        let expectedSegs = imported.reduce(0) { $0 + $1.segments.count }
         let segCount = stored.reduce(0) { $0 + Database.shared.segments(meetingId: $1.id).count }
-        check("store: segments round-tripped through SQLite", segCount >= 10, "\(segCount) segments")
-        check("store: full-text search finds imported content", !Database.shared.search("Phil").isEmpty)
+        check("store: every imported segment round-tripped through SQLite", segCount == expectedSegs && segCount > 0, "\(segCount) of \(expectedSegs)")
+        // "onboarding" is in the Zoom fixture's transcript text (speaker labels are
+        // stripped into channels, so a name is not a valid search term).
+        check("store: full-text search finds imported content", !Database.shared.search("onboarding").isEmpty)
 
         // 2. Export through the app's exact path (Database -> NotesExporter).
         do {
