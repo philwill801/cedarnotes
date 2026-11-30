@@ -22,7 +22,7 @@ if [ ! -x "$VENV/bin/python3" ]; then
     "$PYBIN" -m venv "$VENV"
 fi
 echo "==> Installing sherpa-onnx (open source, Apache-2.0)"
-"$VENV/bin/pip" install --quiet --upgrade sherpa-onnx
+"$VENV/bin/pip" install --quiet --upgrade sherpa-onnx numpy
 
 # Segmentation model (who is speaking when) from k2-fsa's speaker-segmentation-models release
 if [ ! -f "$MODEL_DIR/segmentation.onnx" ]; then
