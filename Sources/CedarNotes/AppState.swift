@@ -261,6 +261,42 @@ final class AppState: ObservableObject {
         if let url = NotesImporter.defaultZoomFolderURL { importNotes(urls: [url]) }
     }
 
+    // MARK: - Export (open formats, for moving to another service)
+
+    func exportAll(to directory: URL) {
+        importStatus = "Exporting…"
+        let all = Database.shared.meetings()
+        var written = 0
+        var exportMeetings: [ExportMeeting] = []
+        do {
+            let folder = directory.appendingPathComponent("CedarNotes export", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for meeting in all {
+                let segments = Database.shared.segments(meetingId: meeting.id).map {
+                    ExportSegment(t: $0.t, channel: $0.channel, text: $0.text)
+                }
+                let export = ExportMeeting(
+                    title: meeting.title,
+                    appName: meeting.appName,
+                    startedAt: meeting.startedAt,
+                    endedAt: meeting.endedAt,
+                    summary: meeting.summary,
+                    segments: segments
+                )
+                exportMeetings.append(export)
+                let markdown = NotesExporter.markdown(export)
+                let file = folder.appendingPathComponent(NotesExporter.filename(export))
+                try markdown.write(to: file, atomically: true, encoding: .utf8)
+                written += 1
+            }
+            let jsonData = try NotesExporter.jsonDocument(exportMeetings)
+            try jsonData.write(to: folder.appendingPathComponent("cedar-notes-export.json"))
+            importStatus = "Exported \(written) \(written == 1 ? "meeting" : "meetings") to \(folder.path)"
+        } catch {
+            importStatus = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Permissions
 
     private func ensurePermissions() async -> Bool {

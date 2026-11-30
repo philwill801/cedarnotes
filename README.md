@@ -11,6 +11,8 @@ subscriptions and no cloud. See SETUP.md for build and setup.
 - Searchable local library (SQLite FTS5)
 - Imports your old notes: Granola's on-Mac data (cache-v3.json) and Zoom
   transcripts (.vtt), plus any markdown/text notes
+- Exports everything in open formats (one Markdown file per meeting plus a
+  single JSON document) so your notes are never locked in
 
 Everything stays on the Mac.
 

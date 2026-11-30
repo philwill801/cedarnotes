@@ -91,6 +91,14 @@ Imports land in the same library, grouped by day and labeled by source. They
 are searchable, summarizable, and deletable like any recorded meeting. Running
 an import again skips what's already in the library.
 
+## Exporting your notes (never locked in)
+
+Click **Export** at the bottom of the sidebar and pick a folder. CedarNotes
+writes a "CedarNotes export" folder there with one Markdown file per meeting
+(title, date, source, summary, and the full timestamped transcript) plus one
+cedar-notes-export.json with the whole library in a machine-readable form.
+Both are open formats you can take to any other service.
+
 ## Where your data lives
 
 `~/Library/Application Support/CedarNotes/` — the SQLite library plus one audio
@@ -103,7 +111,7 @@ Recording calls is your responsibility to disclose. Utah is a one-party-consent
 state, but participants in other states may require all-party consent. When in
 doubt, say you're recording.
 
-## Known limits (v0.3)
+## Known limits (v0.4)
 
 - Built for macOS 14+, best on Apple Silicon.
 - Transcription language: English.

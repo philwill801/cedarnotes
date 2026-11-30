@@ -120,6 +120,12 @@ struct ContentView: View {
                             .help("Scan ~/Documents/Zoom for transcripts")
                     }
                     Spacer()
+                    Button { exportViaPanel() } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }
+                    .controlSize(.small)
+                    .help("Export every meeting as Markdown + JSON to a folder you choose")
+                    .disabled(state.meetings.isEmpty)
                 }
                 if !state.importStatus.isEmpty {
                     Text(state.importStatus)
@@ -141,6 +147,18 @@ struct ContentView: View {
         panel.message = "Choose old call notes to import: a Granola cache-v3.json, Zoom .vtt transcripts, or markdown/text notes (or a folder of them)."
         if panel.runModal() == .OK, !panel.urls.isEmpty {
             state.importNotes(urls: panel.urls)
+        }
+    }
+
+    private func exportViaPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose where to save your exported notes (Markdown + JSON)."
+        if panel.runModal() == .OK, let url = panel.url {
+            state.exportAll(to: url)
         }
     }
 
