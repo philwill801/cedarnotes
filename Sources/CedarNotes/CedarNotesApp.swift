@@ -48,12 +48,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--show-window") {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                NSLog("CedarNotes --show-window: \(NSApp.windows.count) window(s)")
-                for window in NSApp.windows where !(window is NSPanel) || window.canBecomeKey {
-                    window.makeKeyAndOrderFront(nil)
-                }
+            // The SwiftUI Window scene stays uncreated until opened, so host the
+            // real ContentView directly for the visual check.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                let hosting = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+                let window = NSWindow(
+                    contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
+                    styleMask: [.titled, .closable, .resizable],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.title = "CedarNotes"
+                window.contentView = hosting
+                window.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
+                NSLog("CedarNotes --show-window: hosted ContentView, \(NSApp.windows.count) window(s)")
             }
         }
     }
