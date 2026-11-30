@@ -21,7 +21,7 @@ def main() -> int:
     try:
         import sherpa_onnx
     except ImportError:
-        print("sherpa-onnx is not installed. Run: python3 -m pip install --user sherpa-onnx", file=sys.stderr)
+        print("sherpa-onnx is not installed. Run setup-diarization.sh.", file=sys.stderr)
         return 3
 
     import os

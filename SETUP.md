@@ -64,8 +64,11 @@ Speaker 1, Speaker 2, etc. after each meeting, run once:
 bash CedarNotes.app/Contents/Resources/setup-diarization.sh
 ```
 
-This installs the open-source sherpa-onnx package for your user and downloads
-two free model files (no account needed). About 2 minutes and 500 MB.
+This creates a small private Python environment for CedarNotes under
+`~/Library/Application Support/CedarNotes/diarization/` (nothing system-wide,
+works with any Python 3), installs the open-source sherpa-onnx package there,
+and downloads two free model files (no account needed). About 2 minutes and
+500 MB.
 
 Notes:
 - Labels come out as Speaker 1/2/3 until you rename them; the model separates
