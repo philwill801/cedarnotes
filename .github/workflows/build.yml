@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-13  # Intel pool: arm64 hosted runners are capacity-constrained; build is universal via CI flags
     steps:
       - uses: actions/checkout@v4
 

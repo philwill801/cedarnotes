@@ -11,13 +11,20 @@ if ! command -v swift >/dev/null 2>&1; then
 fi
 
 echo "==> Building (this can take a couple of minutes the first time)"
-swift build -c release
+if [ "${CI:-}" = "true" ]; then
+    # CI: universal binary so the artifact runs natively on Apple Silicon and Intel.
+    swift build -c release --arch arm64 --arch x86_64
+    BIN=".build/apple/Products/Release/CedarNotes"
+else
+    swift build -c release
+    BIN=".build/release/CedarNotes"
+fi
 
 APP="CedarNotes.app"
 echo "==> Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/CedarNotes "$APP/Contents/MacOS/"
+cp "$BIN" "$APP/Contents/MacOS/"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/diarize.py "$APP/Contents/Resources/"
 cp Resources/setup-diarization.sh "$APP/Contents/Resources/"
