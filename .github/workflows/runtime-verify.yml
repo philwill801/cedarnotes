@@ -1,0 +1,61 @@
+name: macOS runtime verification
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  runtime:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CedarNotes.app
+        run: bash build.sh
+
+      - name: In-app self-test (import -> SQLite -> export through the real app binary)
+        run: |
+          set -o pipefail
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --selftest tests/ImporterTests/fixtures "$RUNNER_TEMP/selftest" 2>&1 | tee selftest.log
+
+      - name: Diarization setup, exactly what Phil runs
+        run: bash Resources/setup-diarization.sh
+
+      - name: Two-speaker call from the Mac's own voices
+        run: |
+          T="$RUNNER_TEMP/voices"; mkdir -p "$T"
+          echo "Available voices:"; say -v '?' | head -20
+          V1=$(say -v '?' | awk '$2 ~ /^en/ {print $1}' | head -1)
+          V2=$(say -v '?' | awk '$2 ~ /^en/ {print $1}' | sed -n '2p')
+          V2=${V2:-$V1}
+          echo "Using voices: $V1 and $V2"
+          say -v "$V1" -o "$T/a1.aiff" "Hi, quick update from my side. The launch checklist is done and the only open item is the pricing page."
+          say -v "$V2" -o "$T/b1.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
+          say -v "$V1" -o "$T/a2.aiff" "Great. I will send the final draft tomorrow morning and we can ship on Friday."
+          say -v "$V2" -o "$T/b2.aiff" "Sounds good, talk then."
+          for f in a1 b1 a2 b2; do afconvert -f WAVE -d LEI16 --samplerate 16000 "$T/$f.aiff" "$T/$f.wav"; done
+          python3 tests/make_two_speaker_call.py "$T/call.wav" "$T/a1.wav" "$T/b1.wav" "$T/a2.wav" "$T/b2.wav"
+          python3 Resources/diarize.py "$T/call.wav" "$T/diar.json"
+          cat "$T/diar.json"
+          python3 tests/check_diarization.py "$T/diar.json"
+
+      - name: Launch the app and attempt a UI screenshot
+        continue-on-error: true
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes > "$RUNNER_TEMP/app-launch.log" 2>&1 &
+          APP_PID=$!
+          sleep 15
+          if kill -0 $APP_PID 2>/dev/null; then echo "app process alive 15s after launch"; else echo "app exited early; log follows"; cat "$RUNNER_TEMP/app-launch.log"; fi
+          if screencapture -x "$RUNNER_TEMP/ui.png"; then echo "screenshot captured"; ls -la "$RUNNER_TEMP/ui.png"; else echo "screenshot failed rc=$?"; fi
+          kill $APP_PID 2>/dev/null || true
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-verification
+          if-no-files-found: warn
+          path: |
+            selftest.log
+            ${{ runner.temp }}/ui.png
+            ${{ runner.temp }}/voices/diar.json

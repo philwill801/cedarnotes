@@ -6,6 +6,12 @@ struct CedarNotesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var state = AppState.shared
 
+    init() {
+        // Headless CI verification: `CedarNotes --selftest <fixtures> <workDir>`
+        // runs checks and exits before any UI or app state comes up.
+        if SelfTest.invoked { SelfTest.run() }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             MenuBarView()

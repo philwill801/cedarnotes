@@ -49,6 +49,10 @@ final class Database {
     }
 
     static func storageDirectory() -> URL {
+        // Test/CI override: keep self-test data out of the real library.
+        if let override = ProcessInfo.processInfo.environment["CEDARNOTES_DB_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("CedarNotes", isDirectory: true)
