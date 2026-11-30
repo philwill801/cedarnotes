@@ -49,9 +49,10 @@ jobs:
       - name: Launch the app and attempt a UI screenshot
         continue-on-error: true
         run: |
-          ./CedarNotes.app/Contents/MacOS/CedarNotes > "$RUNNER_TEMP/app-launch.log" 2>&1 &
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --show-window > "$RUNNER_TEMP/app-launch.log" 2>&1 &
           APP_PID=$!
-          sleep 15
+          sleep 18
+          cat "$RUNNER_TEMP/app-launch.log"
           if kill -0 $APP_PID 2>/dev/null; then echo "app process alive 15s after launch"; else echo "app exited early; log follows"; cat "$RUNNER_TEMP/app-launch.log"; fi
           if screencapture -x "$RUNNER_TEMP/ui.png"; then echo "screenshot captured"; ls -la "$RUNNER_TEMP/ui.png"; else echo "screenshot failed rc=$?"; fi
           kill $APP_PID 2>/dev/null || true

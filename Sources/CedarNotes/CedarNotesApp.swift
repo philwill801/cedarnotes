@@ -43,5 +43,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar app: no Dock icon until a window is open.
         NSApp.setActivationPolicy(.accessory)
+        // CI verification hook: force the main window visible so a headless
+        // screenshot can prove the UI renders.
+        if CommandLine.arguments.contains("--show-window") {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                NSLog("CedarNotes --show-window: \(NSApp.windows.count) window(s)")
+                for window in NSApp.windows where !(window is NSPanel) || window.canBecomeKey {
+                    window.makeKeyAndOrderFront(nil)
+                }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
     }
 }
