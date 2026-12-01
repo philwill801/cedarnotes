@@ -98,14 +98,19 @@ jobs:
             repeat with p in (every process whose background only is false)
               try
                 repeat with w in (every window of p)
-                  set joined to (name of every static text of w) as text
-                  if joined contains "Speech Recognition" then
+                  set winName to name of w
+                  set allText to ""
+                  try
+                    set allText to (name of every static text of w) as text
+                  end try
+                  if winName contains "Speech" or allText contains "Speech" then
                     repeat with b in (every button of w)
                       if name of b contains "Allow" then
                         click b
-                        return "clicked"
+                        return "clicked in " & (name of p)
                       end if
                     end repeat
+                    return "saw-prompt-no-button in " & (name of p) & " | window: " & winName & " | text: " & allText
                   end if
                 end repeat
               end try
@@ -113,12 +118,26 @@ jobs:
             return "none"
           end tell
           AS
+          cat > /tmp/dump_windows.scpt <<'AS'
+          tell application "System Events"
+            set out to {}
+            repeat with p in (every process whose background only is false)
+              try
+                set wins to name of every window of p
+                if wins is not {} then set out to out & {(name of p) & ": " & (wins as text)}
+              end try
+            end repeat
+            return out as text
+          end tell
+          AS
           ./CedarNotes.app/Contents/MacOS/CedarNotes --transcribe-test "$RUNNER_TEMP/voices/b1.wav" > transcribe.log 2>&1 &
           APP_PID=$!
           for i in $(seq 1 18); do
             kill -0 $APP_PID 2>/dev/null || break
-            result=$(osascript /tmp/click_allow.scpt 2>/dev/null)
-            case "$result" in clicked*) echo "speech prompt answered: $result"; break;; esac
+            result=$(osascript /tmp/click_allow.scpt 2>&1)
+            echo "poll $i: $result"
+            case "$result" in clicked*) break;; esac
+            if [ "$i" = "4" ]; then echo '--- window inventory while prompt should be up ---'; osascript /tmp/dump_windows.scpt 2>&1; fi
             sleep 2
           done
           rc=0
