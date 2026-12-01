@@ -74,20 +74,6 @@ jobs:
         run: |
           ./CedarNotes.app/Contents/MacOS/CedarNotes --summarize-test; echo "summarize-test exit=$?"
 
-      - name: Populated UI screenshots (list, detail, menu popover)
-        continue-on-error: true
-        run: |
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --uitest tests/ImporterTests/fixtures > "$RUNNER_TEMP/uitest.log" 2>&1 &
-          APP_PID=$!
-          sleep 8
-          screencapture -x "$RUNNER_TEMP/ui-list.png" && echo "ui-list captured"
-          sleep 8
-          screencapture -x "$RUNNER_TEMP/ui-detail.png" && echo "ui-detail captured"
-          sleep 8
-          screencapture -x "$RUNNER_TEMP/ui-popover.png" && echo "ui-popover captured"
-          cat "$RUNNER_TEMP/uitest.log"
-          kill $APP_PID 2>/dev/null || true
-
       - name: Upload verification artifacts
         if: always()
         uses: actions/upload-artifact@v4

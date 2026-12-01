@@ -74,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let idx = args.firstIndex(of: "--uitest"), args.count > idx + 1 {
                 let added = SelfTest.importIntoLibrary(fixtures: URL(fileURLWithPath: args[idx + 1]))
                 NSLog("CedarNotes --uitest: seeded \(added) meeting(s)")
+                // Seeding bypasses AppState, so pull the fresh rows in before
+                // any screenshot proves the list renders.
+                AppState.shared.reloadMeetings()
             }
             NSApp.setActivationPolicy(.regular)
             let window = NSWindow(
