@@ -279,14 +279,14 @@ enum SelfTest {
             memcpy(piece.floatChannelData![0], full.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
             transcriber.append(piece)
             pos += n
-            usleep(100_000) // 1s of audio every 100ms: 10x real time
+            spinMainRunLoop(0.1) // 1s of audio every 100ms: 10x real time
         }
         transcriber.endAudio()
         // First on-device recognition may need assets to materialize; allow up to
         // 30s for finals, settling 2s after the first one arrives.
         var waited = 0
         while waited < 30 {
-            Thread.sleep(forTimeInterval: 1)
+            spinMainRunLoop(1)
             waited += 1
             if !collector.finals.isEmpty && waited >= 7 { break }
         }
@@ -306,6 +306,16 @@ enum SelfTest {
     // MARK: - --summarize-test
 
     // MARK: - --capture-test
+
+    /// Pump the main run loop instead of blocking it: Speech's recognition
+    /// machinery delivers results through the main run loop, so a blocked main
+    /// thread silently starves every callback.
+    static func spinMainRunLoop(_ seconds: Double) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+    }
 
     /// Minimal RIFF/WAVE reader: 16-bit PCM, any channel count, mixed down to
     /// mono Float32 at the file's sample rate. Tolerates files AVAudioFile chokes on.
