@@ -155,10 +155,9 @@ enum SelfTest {
             print("FAIL: --split-test needs a wav path")
             exit(1)
         }
-        let dbDir = NSTemporaryDirectory() + "cedarnotes-splittest"
-        try? FileManager.default.removeItem(atPath: dbDir)
-        setenv("CEDARNOTES_DB_DIR", dbDir, 1)
-
+        // No CEDARNOTES_DB_DIR override here: SpeakerSplitter locates the
+        // diarization venv/models relative to the real storage directory.
+        // The test meeting is deleted again at the end.
         let meetingId = Database.shared.createImportedMeeting(
             title: "Split test call",
             appName: "Test",
@@ -189,10 +188,12 @@ enum SelfTest {
             done.signal()
         }
         if done.wait(timeout: .now() + 180) == .timedOut {
+            Database.shared.deleteMeeting(id: meetingId)
             print("FAIL: speaker split timed out after 180s")
             exit(1)
         }
         if let error = outcome.error {
+            Database.shared.deleteMeeting(id: meetingId)
             print("FAIL: speaker split errored: \(error)")
             exit(1)
         }
@@ -205,6 +206,7 @@ enum SelfTest {
         print(ok
             ? "PASS: four Others turns relabeled as two alternating speakers (\(distinct.sorted().joined(separator: ", ")))"
             : "FAIL: speaker assignment wrong (labels: \(labels))")
+        Database.shared.deleteMeeting(id: meetingId)
         fflush(stdout)
         exit(ok ? 0 : 1)
     }
