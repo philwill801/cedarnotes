@@ -71,6 +71,9 @@ final class PCMConverter {
             converters[key] = created
             converter = created
         }
+        // A converter that saw .endOfStream stays finished; without a reset,
+        // every buffer after the first converts to zero frames.
+        converter.reset()
 
         let ratio = format.sampleRate / inputFormat.sampleRate
         let capacity = AVAudioFrameCount((Double(inputBuffer.frameLength) * ratio).rounded(.up) + 1024)
