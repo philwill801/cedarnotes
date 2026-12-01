@@ -104,13 +104,24 @@ jobs:
                     set allText to (name of every static text of w) as text
                   end try
                   if winName contains "Speech" or allText contains "Speech" then
+                    set btnNames to {}
+                    try
+                      set btnNames to name of every button of w
+                    end try
                     repeat with b in (every button of w)
-                      if name of b contains "Allow" then
+                      if name of b is "Allow" then
                         click b
-                        return "clicked in " & (name of p)
+                        return "clicked-allow in " & (name of p) & " | buttons: " & (btnNames as text)
                       end if
                     end repeat
-                    return "saw-prompt-no-button in " & (name of p) & " | window: " & winName & " | text: " & allText
+                    repeat with b in (every button of w)
+                      set bn to name of b
+                      if bn contains "Allow" and bn does not contain "Don" then
+                        click b
+                        return "clicked-fallback in " & (name of p) & " | buttons: " & (btnNames as text)
+                      end if
+                    end repeat
+                    return "saw-prompt-no-allow in " & (name of p) & " | window: " & winName & " | buttons: " & (btnNames as text) & " | text: " & allText
                   end if
                 end repeat
               end try

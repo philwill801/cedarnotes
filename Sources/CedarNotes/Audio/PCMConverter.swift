@@ -7,6 +7,7 @@ import CoreMedia
 final class PCMConverter {
     let targetFormat: AVAudioFormat
     private var converters: [String: AVAudioConverter] = [:]
+    private var loggedKeys = Set<String>()
     private let lock = NSLock()
 
     init() {
@@ -80,11 +81,15 @@ final class PCMConverter {
                 let dst = out.floatChannelData![0]
                 let n = Int(s16.frameLength)
                 for i in 0..<n { dst[i] = Float32(src[0][i]) / 32768.0 }
-                NSLog("CedarNotes: PCMConverter used Int16 bridge for %@", key)
+                if loggedKeys.insert(key + "-bridge").inserted {
+                    NSLog("CedarNotes: PCMConverter used Int16 bridge for %@", key)
+                }
                 return out
             }
         }
-        NSLog("CedarNotes: PCMConverter could not convert %@ -> %@", "\(inputFormat)", "\(format)")
+        if loggedKeys.insert(key + "-fail").inserted {
+            NSLog("CedarNotes: PCMConverter could not convert %@ -> %@", "\(inputFormat)", "\(format)")
+        }
         return nil
     }
 
@@ -101,7 +106,9 @@ final class PCMConverter {
             converter = existing
         } else {
             guard let created = AVAudioConverter(from: inputFormat, to: format) else {
-                NSLog("CedarNotes: PCMConverter converter creation failed for %@ (from %@)", key, "\(inputFormat)")
+                if loggedKeys.insert(key + "-create").inserted {
+                    NSLog("CedarNotes: PCMConverter converter creation failed for %@ (from %@)", key, "\(inputFormat)")
+                }
                 return nil
             }
             converters[key] = created
@@ -127,11 +134,15 @@ final class PCMConverter {
             return inputBuffer
         }
         if let error {
-            NSLog("CedarNotes: PCMConverter convert error for %@: %@", key, error.localizedDescription)
+            if loggedKeys.insert(key + "-err").inserted {
+                NSLog("CedarNotes: PCMConverter convert error for %@: %@", key, error.localizedDescription)
+            }
             return nil
         }
         if outputBuffer.frameLength == 0 {
-            NSLog("CedarNotes: PCMConverter produced zero frames for %@", key)
+            if loggedKeys.insert(key + "-zero").inserted {
+                NSLog("CedarNotes: PCMConverter produced zero frames for %@", key)
+            }
             return nil
         }
         return outputBuffer
