@@ -16,6 +16,7 @@ enum SelfTest {
     static var splitTestInvoked: Bool { CommandLine.arguments.contains("--split-test") }
     static var transcribeTestInvoked: Bool { CommandLine.arguments.contains("--transcribe-test") }
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
+    static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
 
@@ -283,6 +284,99 @@ enum SelfTest {
     }
 
     // MARK: - --summarize-test
+
+    // MARK: - --capture-test
+
+    /// Proves the app's real SystemAudioCapture path delivers usable samples, not
+    /// merely a stream that starts: plays known speech, records through the exact
+    /// code a meeting uses, then measures the WAV the app would diarize later.
+    static func runCaptureTest() -> Never {
+        let workURL = URL(fileURLWithPath: arg(after: "--capture-test") ?? NSTemporaryDirectory())
+        let wavURL = workURL.appendingPathComponent("capture-probe.wav")
+        try? FileManager.default.createDirectory(at: workURL, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: wavURL)
+
+        let done = DispatchSemaphore(value: 0)
+        let outcome = Box<Bool>()
+        Task {
+            defer { done.signal() }
+            guard await SystemAudioCapture.requestPermission() else {
+                print("FAIL: screen/system-audio permission not granted on this machine")
+                return
+            }
+            let capture = SystemAudioCapture(converter: PCMConverter())
+            do {
+                try await capture.start(audioFileURL: wavURL)
+                print("INFO: capture started through the app's SystemAudioCapture (SCStream)")
+            } catch {
+                print("FAIL: SystemAudioCapture.start threw: \(error.localizedDescription)")
+                return
+            }
+            // Play known speech while capturing, so silence in the WAV means the
+            // pipeline lost it, not that nothing was playing.
+            let speaker = Process()
+            speaker.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            speaker.arguments = ["-v", "Samantha", "Testing one two three. The quick brown fox jumps over the lazy dog."]
+            try? speaker.run()
+            speaker.waitUntilExit()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await capture.stop()
+            print("INFO: capture stopped, measuring \(wavURL.path)")
+
+            guard let data = try? Data(contentsOf: wavURL), data.count > 44 else {
+                print("FAIL: capture produced no WAV (or an empty one)")
+                return
+            }
+            // The app writes 16 kHz mono Int16 PCM; find the data chunk, measure signal.
+            var offset = 12
+            var pcmStart = -1
+            var pcmSize = 0
+            while offset + 8 <= data.count {
+                let chunkID = data.subdata(in: offset..<offset + 4)
+                let chunkSize = Int(data.withUnsafeBytes { $0.load(fromByteOffset: offset + 4, as: UInt32.self) })
+                if chunkID == Data([0x64, 0x61, 0x74, 0x61]) { // "data"
+                    pcmStart = offset + 8
+                    pcmSize = min(chunkSize, data.count - pcmStart)
+                    break
+                }
+                offset += 8 + chunkSize + (chunkSize & 1)
+            }
+            guard pcmStart >= 0, pcmSize >= 2 else {
+                print("FAIL: WAV has no audio data chunk (\(data.count) bytes total)")
+                return
+            }
+            var peak = 0.0
+            var sumSquares = 0.0
+            var count = 0
+            data.withUnsafeBytes { raw in
+                let base = raw.baseAddress!.advanced(by: pcmStart).assumingMemoryBound(to: Int16.self)
+                for i in 0..<(pcmSize / 2) {
+                    let v = abs(Double(base[i]) / 32768.0)
+                    peak = max(peak, v)
+                    sumSquares += v * v
+                    count += 1
+                }
+            }
+            let rms = count > 0 ? (sumSquares / Double(count)).squareRoot() : 0
+            let seconds = Double(count) / 16000.0
+            print(String(format: "INFO: captured %.2fs of audio, peak %.4f, rms %.4f", seconds, peak, rms))
+            if count > 16000 && peak > 0.01 {
+                print("PASS: captured audio contains real signal (app's capture path delivers usable samples)")
+                outcome.value = true
+            } else if count > 0 {
+                print(String(format: "FAIL: captured audio is effectively SILENCE (peak %.4f)", peak))
+            } else {
+                print("FAIL: capture delivered no audio samples")
+            }
+        }
+        if done.wait(timeout: .now() + 45) == .timedOut {
+            print("FAIL: capture test timed out after 45s")
+            fflush(stdout)
+            exit(1)
+        }
+        fflush(stdout)
+        exit(outcome.value == true ? 0 : 1)
+    }
 
     static func runSummarizeTest() -> Never {
         let transcript = """

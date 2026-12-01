@@ -13,15 +13,15 @@ jobs:
       - name: Build CedarNotes.app
         run: bash build.sh
 
-      - name: Audio environment probe (capture must deliver real signal, not just start)
+      - name: Audio capture through the app's own capture path (must record real signal)
         run: |
           system_profiler SPAudioDataType || true
           echo '--- say playback test ---'
           say "playback probe" && echo "playback-ok" || echo "playback-failed rc=$?"
-          echo '--- capture probe ---'
+          echo '--- capture test (app binary records speech via SystemAudioCapture) ---'
           set -o pipefail
-          swift tests/audio_probe.swift 2>&1 | tail -16 | tee probe.log
-          grep -q 'PASS: captured audio contains real signal' probe.log
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --capture-test "$RUNNER_TEMP" 2>&1 | tee capture.log
+          grep -q 'PASS: captured audio contains real signal' capture.log
 
       - name: Diarization setup, exactly what Phil runs
         run: bash Resources/setup-diarization.sh

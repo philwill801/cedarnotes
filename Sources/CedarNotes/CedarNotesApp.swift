@@ -13,6 +13,7 @@ struct CedarNotesApp: App {
         if SelfTest.splitTestInvoked { SelfTest.runSplitTest() }
         if SelfTest.transcribeTestInvoked { SelfTest.runTranscribeTest() }
         if SelfTest.summarizeTestInvoked { SelfTest.runSummarizeTest() }
+        if SelfTest.captureTestInvoked { SelfTest.runCaptureTest() }
     }
 
     var body: some Scene {
