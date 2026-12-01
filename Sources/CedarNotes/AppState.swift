@@ -39,8 +39,28 @@ final class AppState: ObservableObject {
 
     private init() {
         autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
-        reloadMeetings()
+        statusLine = "Starting…"
         startDetector()
+        // Heavy startup work (Keychain + SQLCipher open) runs off the main
+        // thread so first launch can never hang the UI; the window appears
+        // immediately and the meeting list fills in when the database is ready.
+        LaunchLog.log("AppState init: warming database on a background thread")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = Database.shared
+            LaunchLog.log("Database warmup finished")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reloadMeetings()
+                if self.statusLine == "Starting…" { self.statusLine = "" }
+            }
+        }
+        // If the Keychain stalls the warmup (locked login keychain), say so
+        // instead of showing "Starting…" forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.statusLine == "Starting…" else { return }
+            LaunchLog.log("Database warmup still pending after 15s (keychain locked?)")
+            self.statusLine = "Setup is waiting on your Mac's Keychain. If this stays, restart CedarNotes after unlocking your login keychain."
+        }
     }
 
     func reloadMeetings() {
