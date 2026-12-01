@@ -27,19 +27,6 @@ struct CedarNotesApp: App {
                 .symbolRenderingMode(.palette)
         }
         .menuBarExtraStyle(.window)
-
-        mainWindowScene
-    }
-
-    /// The main window, opened at launch (macOS 15+).
-    private var mainWindowScene: some Scene {
-        Window("CedarNotes", id: "main") {
-            ContentView()
-                .environmentObject(state)
-                .frame(minWidth: 780, minHeight: 500)
-        }
-        .defaultSize(width: 980, height: 640)
-        .defaultLaunchBehavior(.presented)
     }
 
     private var menuBarSymbol: String {
@@ -78,15 +65,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Returning true lets the system restore the Window scene's window on
-        // a Dock click after the user closed it.
+        // Dock click with no visible window reopens the main window.
+        if !flag { showHostedWindow() }
         return true
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Dock icon always visible while running so it's obvious the app is up;
-        // the menu bar icon remains for quick access.
+        // the menu bar icon remains for quick access. The main window opens at
+        // launch so there is always something visible.
         NSApp.setActivationPolicy(.regular)
+        showHostedWindow()
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {

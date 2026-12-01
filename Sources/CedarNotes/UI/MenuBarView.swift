@@ -5,7 +5,6 @@ import AppKit
 struct MenuBarView: View {
     @EnvironmentObject private var state: AppState
     @ObservedObject private var calendar = CalendarMonitor.shared
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -229,7 +228,6 @@ struct MenuBarView: View {
     }
 
     private func openMainWindow() {
-        openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
+        (NSApp.delegate as? AppDelegate)?.showHostedWindow()
     }
 }
