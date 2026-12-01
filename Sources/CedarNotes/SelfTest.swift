@@ -239,8 +239,11 @@ enum SelfTest {
             exit(2)
         }
 
-        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else {
-            print("FAIL: cannot open \(path)")
+        // Read the test WAV with our own RIFF parser: AVAudioFile.read throws
+        // Foundation._GenericObjCError error 0 on afconvert-written WAVEs on some
+        // systems, and the live path never uses AVAudioFile anyway.
+        guard let full = readWAVMonoFloat(path) else {
+            print("FAIL: cannot read wav \(path)")
             exit(1)
         }
 
@@ -254,18 +257,16 @@ enum SelfTest {
         transcriber.onPartial = { _ in collector.partials += 1 }
         transcriber.start(meetingStart: Date())
 
-        let format = file.processingFormat
-        let chunk: AVAudioFrameCount = 16000
-        while true {
-            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { break }
-            do {
-                try file.read(into: piece, frameCount: chunk)
-            } catch {
-                print("FAIL: reading wav: \(error.localizedDescription)")
-                exit(1)
-            }
-            if piece.frameLength == 0 { break }
+        let format = full.format
+        let total = Int(full.frameLength)
+        var pos = 0
+        while pos < total {
+            let n = min(16000, total - pos)
+            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { break }
+            piece.frameLength = AVAudioFrameCount(n)
+            memcpy(piece.floatChannelData![0], full.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
             transcriber.append(piece)
+            pos += n
             usleep(100_000) // 1s of audio every 100ms: 10x real time
         }
         transcriber.endAudio()
@@ -293,6 +294,52 @@ enum SelfTest {
     // MARK: - --summarize-test
 
     // MARK: - --capture-test
+
+    /// Minimal RIFF/WAVE reader: 16-bit PCM, any channel count, mixed down to
+    /// mono Float32 at the file's sample rate. Tolerates files AVAudioFile chokes on.
+    static func readWAVMonoFloat(_ path: String) -> AVAudioPCMBuffer? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count > 44,
+              data.subdata(in: 0..<4) == Data([0x52, 0x49, 0x46, 0x46]) else { return nil }
+        func u16(_ at: Int) -> Int { Int(data[at]) | Int(data[at + 1]) << 8 }
+        func u32(_ at: Int) -> Int { Int(data[at]) | Int(data[at + 1]) << 8 | Int(data[at + 2]) << 16 | Int(data[at + 3]) << 24 }
+        var offset = 12
+        var sampleRate = 16000.0
+        var channels = 1
+        var bits = 16
+        var pcmStart = -1
+        var pcmSize = 0
+        while offset + 8 <= data.count {
+            let chunkSize = u32(offset + 4)
+            let chunkID = data.subdata(in: offset..<offset + 4)
+            if chunkID == Data([0x66, 0x6D, 0x74, 0x20]) { // "fmt "
+                guard u16(offset + 8) == 1 else { return nil } // PCM only
+                channels = u16(offset + 10)
+                sampleRate = Double(u32(offset + 12))
+                bits = u16(offset + 22)
+            } else if chunkID == Data([0x64, 0x61, 0x74, 0x61]) { // "data"
+                pcmStart = offset + 8
+                pcmSize = min(chunkSize, data.count - pcmStart)
+            }
+            offset += 8 + chunkSize + (chunkSize & 1)
+        }
+        guard pcmStart >= 0, pcmSize > 0, bits == 16, channels > 0 else { return nil }
+        let frames = pcmSize / 2 / channels
+        guard frames > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else { return nil }
+        buf.frameLength = AVAudioFrameCount(frames)
+        var samples = [Int16](repeating: 0, count: frames * channels)
+        _ = samples.withUnsafeMutableBytes { dst in
+            data[pcmStart..<(pcmStart + frames * channels * 2)].copyBytes(to: dst)
+        }
+        let dst = buf.floatChannelData![0]
+        for i in 0..<frames {
+            var acc: Int32 = 0
+            for c in 0..<channels { acc += Int32(samples[i * channels + c]) }
+            dst[i] = Float32(acc) / (32768.0 * Float32(channels))
+        }
+        return buf
+    }
 
     /// Proves the app's real SystemAudioCapture path delivers usable samples, not
     /// merely a stream that starts: plays known speech, records through the exact
