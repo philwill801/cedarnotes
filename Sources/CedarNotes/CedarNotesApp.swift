@@ -31,26 +31,15 @@ struct CedarNotesApp: App {
         mainWindowScene
     }
 
-    /// The main window. On macOS 15+ it opens at launch; on macOS 14 the
-    /// AppDelegate hosts ContentView itself instead.
-    @SceneBuilder
+    /// The main window, opened at launch (macOS 15+).
     private var mainWindowScene: some Scene {
-        if #available(macOS 15, *) {
-            Window("CedarNotes", id: "main") {
-                ContentView()
-                    .environmentObject(state)
-                    .frame(minWidth: 780, minHeight: 500)
-            }
-            .defaultSize(width: 980, height: 640)
-            .defaultLaunchBehavior(.presented)
-        } else {
-            Window("CedarNotes", id: "main") {
-                ContentView()
-                    .environmentObject(state)
-                    .frame(minWidth: 780, minHeight: 500)
-            }
-            .defaultSize(width: 980, height: 640)
+        Window("CedarNotes", id: "main") {
+            ContentView()
+                .environmentObject(state)
+                .frame(minWidth: 780, minHeight: 500)
         }
+        .defaultSize(width: 980, height: 640)
+        .defaultLaunchBehavior(.presented)
     }
 
     private var menuBarSymbol: String {
@@ -62,11 +51,12 @@ struct CedarNotesApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hostedWindow: NSWindow?
 
-    /// Hosts ContentView in a plain NSWindow: used on macOS 14 (where the
-    /// Window scene does not open at launch) and by the CI --show-window hook.
+    /// Hosts ContentView in a plain NSWindow; used by the CI --show-window
+    /// and --uitest hooks (the Window scene stays uncreated until opened).
     func showHostedWindow() {
         if let w = hostedWindow, w.isVisible {
             w.makeKeyAndOrderFront(nil)
@@ -88,9 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag, #unavailable(macOS 15) {
-            showHostedWindow()
-        }
+        // Returning true lets the system restore the Window scene's window on
+        // a Dock click after the user closed it.
         return true
     }
 
@@ -98,13 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Dock icon always visible while running so it's obvious the app is up;
         // the menu bar icon remains for quick access.
         NSApp.setActivationPolicy(.regular)
-        // macOS 14 fallback: the Window scene's defaultLaunchBehavior is 15+,
-        // so host ContentView ourselves on older systems.
-        if #unavailable(macOS 15) {
-            showHostedWindow()
-        }
-        // Dock click with no visible window reopens the main window. (macOS 15+
-        // restores the scene window itself; this covers the hosted fallback.)
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {

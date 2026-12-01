@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "CedarNotes",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v15)
     ],
     targets: [
         // Vendored SQLCipher 4.20.0 amalgamation (see Sources/CSQLCipher/VENDORED.md).
