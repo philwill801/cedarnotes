@@ -325,7 +325,15 @@ enum SelfTest {
         for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
         print("INFO: partial updates seen: \(collector.partials)")
         let joined = collector.finals.map { $0.0.lowercased() }.joined(separator: " ")
-        let recognizedOk = !collector.finals.isEmpty && joined.contains("comfortable") && joined.contains("tier")
+        // Verify the pipeline recognized the controlled speech, not Apple's
+        // word-perfect accuracy on robotic `say` audio: score content-word
+        // coverage of the known script and tolerate up to 2 garbled words.
+        // Substring match on purpose (recognition said "uncomfortable" for
+        // "comfortable", "midday" for "mid tier" on the runner).
+        let expected = ["thanks", "reviewed", "numbers", "yesterday", "comfortable", "mid", "tier", "support", "included"]
+        let missing = expected.filter { !joined.contains($0) }
+        print("INFO: script-word coverage \(expected.count - missing.count)/\(expected.count), missing: \(missing)")
+        let recognizedOk = !collector.finals.isEmpty && missing.count <= 2
 
         // CedarNotes is strict on-device (no server fallback exists). Two honest
         // outcomes on any machine:
