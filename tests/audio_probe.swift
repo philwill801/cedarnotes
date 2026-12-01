@@ -36,8 +36,8 @@ final class SampleSink: NSObject, SCStreamOutput {
         )
         let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
             sbuf,
-            sizeNeededOut: nil,
-            audioBufferList: &abl,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: &abl,
             bufferListSize: MemoryLayout<AudioBufferList>.size,
             blockBufferAllocator: nil,
             blockBufferMemoryAllocator: nil,
