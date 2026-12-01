@@ -11,19 +11,22 @@ enum DatabaseKey {
 
     /// The raw 32-byte key, or nil when the Keychain refuses.
     static func loadOrCreate() -> [UInt8]? {
+        LaunchLog.log("database key: load")
         if let hex = KeychainStore.load(account: account, service: service),
            let key = fromHex(hex), key.count == 32 {
+            LaunchLog.log("database key: loaded existing")
             return key
         }
         var key = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, key.count, &key) == errSecSuccess else {
-            NSLog("CedarNotes: could not generate the database key")
+            LaunchLog.log("database key: could not generate")
             return nil
         }
         guard KeychainStore.save(toHex(key), account: account, service: service, thisDeviceOnly: true) else {
-            NSLog("CedarNotes: could not store the database key in the Keychain")
+            LaunchLog.log("database key: could not store in the Keychain")
             return nil
         }
+        LaunchLog.log("database key: created and stored")
         return key
     }
 

@@ -45,11 +45,33 @@ jobs:
       - name: Verify Dock icon and window on screen
         run: |
           sleep 3
-          screencapture -x "$RUNNER_TEMP/launch-screen.png" && echo "screenshot captured"
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          screencapture -x "$RUNNER_TEMP/artifacts/launch-screen.png" && echo "screenshot captured"
           # Dock icon: the app must be a regular (non-agent) process with a visible window.
           osascript -e 'tell application "System Events" to get {name of processes whose name is "CedarNotes", count windows of process "CedarNotes"}' || echo APPLESCRIPT_CHECK_UNAVAILABLE
-          # Upload for visual review.
-          mkdir -p "$RUNNER_TEMP/artifacts" && cp "$RUNNER_TEMP/launch-screen.png" "$RUNNER_TEMP/artifacts/"
+
+
+      - name: Launch log check
+        run: |
+          echo "--- launch log ---"
+          cat ~/Library/Logs/CedarNotes/launch.log || { echo NO_LAUNCH_LOG; exit 1; }
+          grep -q 'main window shown' ~/Library/Logs/CedarNotes/launch.log && echo LOG_SHOWS_WINDOW || { echo LOG_MISSING_WINDOW_MILESTONE; exit 1; }
+
+      - name: Relaunch with a locked login keychain (prompt must not hang startup)
+        run: |
+          cd /tmp/userland
+          pkill -x CedarNotes || true
+          sleep 1
+          rm -f ~/Library/Logs/CedarNotes/launch.log
+          security lock-keychain ~/Library/Keychains/login.keychain-db || true
+          open CedarNotes.app
+          sleep 12
+          pgrep -fl CedarNotes && echo ALIVE_WITH_LOCKED_KEYCHAIN || { echo DIED_WITH_LOCKED_KEYCHAIN; exit 1; }
+          screencapture -x "$RUNNER_TEMP/artifacts/launch-locked-keychain.png" || true
+          echo "--- locked-keychain launch log ---"
+          cat ~/Library/Logs/CedarNotes/launch.log || { echo NO_LAUNCH_LOG; exit 1; }
+          grep -q 'main window shown' ~/Library/Logs/CedarNotes/launch.log && echo WINDOW_SHOWN_WITH_LOCKED_KEYCHAIN || { echo WINDOW_MISSING_WITH_LOCKED_KEYCHAIN; exit 1; }
+          pkill -x CedarNotes || true
 
       - name: Crash check
         run: |

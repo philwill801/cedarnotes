@@ -36,11 +36,12 @@ final class Database {
     private var db: OpaquePointer?
 
     private init() {
+        LaunchLog.log("Database init: open")
         let dir = Database.storageDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("cedarnotes.sqlite").path
         guard let key = DatabaseKey.loadOrCreate() else {
-            NSLog("CedarNotes: database key unavailable; refusing to open the database unencrypted")
+            LaunchLog.log("database key unavailable; refusing to open the database unencrypted")
             db = nil
             return
         }
@@ -65,6 +66,7 @@ final class Database {
         }
         exec("PRAGMA foreign_keys = ON;")
         migrate()
+        LaunchLog.log("Database init: open ok")
     }
 
     /// Open with the encryption key applied. Any later statement verifies it.

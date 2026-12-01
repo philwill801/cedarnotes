@@ -387,15 +387,18 @@ final class AppState: ObservableObject {
     private func startDetector() {
         detectorTimer?.invalidate()
         detectorTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.detectorTick() }
+            // CoreAudio/workspace queries can stall; never run them on main.
+            DispatchQueue.global(qos: .utility).async {
+                let detection = MeetingDetector.check()
+                Task { @MainActor in self?.applyDetection(detection) }
+            }
         }
     }
 
-    private func detectorTick() {
+    private func applyDetection(_ detection: MeetingDetector.Detection) {
         guard autoDetect else { return }
         switch recording {
         case .idle:
-            let detection = MeetingDetector.check()
             if detection.active {
                 candidateStreak += 1
                 silenceStreak = 0
@@ -409,7 +412,6 @@ final class AppState: ObservableObject {
             }
         case .recording:
             guard !manualSession else { return }
-            let detection = MeetingDetector.check()
             if detection.active {
                 silenceStreak = 0
             } else {

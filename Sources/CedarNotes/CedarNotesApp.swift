@@ -7,6 +7,7 @@ struct CedarNotesApp: App {
     @StateObject private var state = AppState.shared
 
     init() {
+        LaunchLog.log("app init")
         // Headless CI verification: these flags run checks and exit before any
         // UI or app state comes up.
         if SelfTest.invoked { SelfTest.run() }
@@ -62,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         hostedWindow = window
+        LaunchLog.log("main window shown")
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LaunchLog.log("didFinishLaunching")
         // Dock icon always visible while running so it's obvious the app is up;
         // the menu bar icon remains for quick access. The main window opens at
         // launch so there is always something visible.
