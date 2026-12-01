@@ -66,7 +66,7 @@ enum GoogleCalendar {
     /// while the consent screen is in Testing mode the account must be a listed
     /// test user.
     static func signIn() async throws -> GoogleAccount {
-        guard GoogleOAuthConfig.isConfigured else { throw GoogleError.notConfigured }
+        guard GoogleOAuthConfig.isConfigured else { throw AuthError.notConfigured }
         let server = LoopbackServer()
         let redirectURI = try server.start()
         let verifier = PKCE.codeVerifier()
