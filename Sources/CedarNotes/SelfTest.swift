@@ -250,11 +250,19 @@ enum SelfTest {
         final class Collector: @unchecked Sendable {
             var finals: [(String, TimeInterval)] = []
             var partials = 0
+            var errors = 0
         }
         let collector = Collector()
+        print("INFO: on-device recognition supported = \(ChannelTranscriber.onDeviceSupported)")
         let transcriber = ChannelTranscriber(channel: .others)
         transcriber.onFinal = { text, t in collector.finals.append((text, t)) }
         transcriber.onPartial = { _ in collector.partials += 1 }
+        transcriber.onError = { msg in
+            if collector.errors < 5 {
+                collector.errors += 1
+                print("INFO: recognition error \(collector.errors): \(msg)")
+            }
+        }
         transcriber.start(meetingStart: Date())
 
         let format = full.format

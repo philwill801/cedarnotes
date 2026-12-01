@@ -20,6 +20,8 @@ final class ChannelTranscriber {
     var onFinal: (String, TimeInterval) -> Void = { _, _ in }
     /// Latest partial utterance for the live view.
     var onPartial: (String) -> Void = { _ in }
+    /// Diagnostic hook: recognition task errors, reported before the auto-restart.
+    var onError: (String) -> Void = { _ in }
 
     static var onDeviceSupported: Bool {
         SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition ?? false
@@ -67,8 +69,9 @@ final class ChannelTranscriber {
                     self.onPartial(text)
                 }
             }
-            if error != nil {
+            if let error {
                 // Recognition tasks end after long silences; restart to keep listening.
+                self.onError(String(describing: error))
                 self.restart()
             }
         }
