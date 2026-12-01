@@ -13,6 +13,9 @@ enum EntityExtractor {
     static func extract(from text: String) -> MeetingEntities {
         let tagger = NLTagger(tagSchemes: [.nameType])
         tagger.string = text
+        // Pin the language: name-type tagging varies with the ambient locale,
+        // and the app's notes are English. Determinism beats auto-detection.
+        tagger.setLanguage(.english, range: text.startIndex..<text.endIndex)
         var people: [String] = []
         var organizations: [String] = []
         let options: NLTagger.Options = [.omitWhitespace, .omitPunctuation, .joinNames]
