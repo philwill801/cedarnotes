@@ -14,20 +14,27 @@ final class CalendarMonitor: ObservableObject {
     private var timer: Timer?
 
     private init() {
-        refreshAccounts()
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
-        // First poll shortly after launch, so the menu is warm when the user opens it.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.poll() }
+        // Keychain reads can block (locked login keychain); keep them off the
+        // main thread even at launch, when the menu bar scene builds this view.
+        refreshAccounts()
     }
 
     func refreshAccounts() {
-        accounts = GoogleCalendar.accounts()
-        if accounts.isEmpty { upcoming = [] }
+        DispatchQueue.global(qos: .utility).async {
+            let accts = GoogleCalendar.accounts()
+            Task { @MainActor in
+                self.accounts = accts
+                if accts.isEmpty { self.upcoming = [] }
+                self.poll()
+            }
+        }
     }
 
     func poll() {
+        LaunchLog.log("calendar poll")
         let accts = accounts
         guard !accts.isEmpty else { return }
         let window = (from: Date().addingTimeInterval(-900), to: Date().addingTimeInterval(24 * 3600))

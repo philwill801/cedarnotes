@@ -7,6 +7,7 @@ struct CedarNotesApp: App {
     @StateObject private var state = AppState.shared
 
     init() {
+        LaunchLog.log("app init")
         // Headless CI verification: these flags run checks and exit before any
         // UI or app state comes up.
         if SelfTest.invoked { SelfTest.run() }
@@ -27,13 +28,6 @@ struct CedarNotesApp: App {
                 .symbolRenderingMode(.palette)
         }
         .menuBarExtraStyle(.window)
-
-        Window("CedarNotes", id: "main") {
-            ContentView()
-                .environmentObject(state)
-                .frame(minWidth: 780, minHeight: 500)
-        }
-        .defaultSize(width: 980, height: 640)
     }
 
     private var menuBarSymbol: String {
@@ -45,29 +39,53 @@ struct CedarNotesApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var hostedWindow: NSWindow?
+
+    /// Hosts ContentView in a plain NSWindow; used by the CI --show-window
+    /// and --uitest hooks (the Window scene stays uncreated until opened).
+    func showHostedWindow() {
+        if let w = hostedWindow, w.isVisible {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "CedarNotes"
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        hostedWindow = window
+        LaunchLog.log("main window shown")
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Dock click with no visible window reopens the main window.
+        if !flag { showHostedWindow() }
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Menu-bar app: no Dock icon until a window is open.
-        NSApp.setActivationPolicy(.accessory)
+        LaunchLog.log("didFinishLaunching")
+        // Dock icon always visible while running so it's obvious the app is up;
+        // the menu bar icon remains for quick access. The main window opens at
+        // launch so there is always something visible.
+        NSApp.setActivationPolicy(.regular)
+        showHostedWindow()
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
-            // The SwiftUI Window scene stays uncreated until opened, so host the
-            // real ContentView directly for the visual check.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                let hosting = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
-                let window = NSWindow(
-                    contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
-                    styleMask: [.titled, .closable, .resizable],
-                    backing: .buffered,
-                    defer: false
-                )
-                window.title = "CedarNotes"
-                window.contentView = hosting
-                window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                self.showHostedWindow()
                 NSLog("CedarNotes --show-window: hosted ContentView, \(NSApp.windows.count) window(s)")
             }
         }
