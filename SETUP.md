@@ -121,3 +121,13 @@ doubt, say you're recording.
 - Very long silences in a call can split a meeting into two recordings.
 - This build was written without a Mac to compile on; if anything fails to
   build, send the exact error output and it will be fixed.
+
+## Google Calendar OAuth credentials
+
+`Sources/CedarNotes/Calendar/GoogleOAuthConfig.swift` is generated and
+gitignored. `build.sh` runs `Scripts/gen-oauth-config.sh` automatically: with
+`config/oauth-client.json` present (the Google Cloud Console "Desktop app"
+client download) it injects the real client ID/secret; without it the app
+builds with placeholders and Google sign-in reports that it is not configured.
+Never commit the generated file or the JSON. To edit the config source, edit
+`GoogleOAuthConfig.swift.template` and re-run the script.

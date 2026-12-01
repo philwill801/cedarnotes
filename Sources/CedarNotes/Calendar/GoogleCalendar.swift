@@ -28,11 +28,13 @@ enum GoogleCalendar {
     enum AuthError: Error, CustomStringConvertible {
         case http(Int, String)
         case badResponse(String)
+        case notConfigured
 
         var description: String {
             switch self {
             case .http(let code, let body): return "Google returned HTTP \(code): \(body.prefix(200))"
             case .badResponse(let why): return why
+            case .notConfigured: return "Google sign-in is not configured in this build (no OAuth credentials were injected). Run Scripts/gen-oauth-config.sh with config/oauth-client.json in place, then rebuild."
             }
         }
     }
@@ -64,6 +66,7 @@ enum GoogleCalendar {
     /// while the consent screen is in Testing mode the account must be a listed
     /// test user.
     static func signIn() async throws -> GoogleAccount {
+        guard GoogleOAuthConfig.isConfigured else { throw GoogleError.notConfigured }
         let server = LoopbackServer()
         let redirectURI = try server.start()
         let verifier = PKCE.codeVerifier()

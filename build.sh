@@ -4,6 +4,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+# Inject Google OAuth credentials into the generated config source.
+# With no config/oauth-client.json this generates a placeholder build:
+# everything works except Google sign-in, which reports it is not configured.
+./Scripts/gen-oauth-config.sh
+
 if ! command -v swift >/dev/null 2>&1; then
     echo "Swift not found. Install the Xcode Command Line Tools first:"
     echo "    xcode-select --install"

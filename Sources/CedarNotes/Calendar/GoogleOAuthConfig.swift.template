@@ -1,0 +1,24 @@
+import Foundation
+
+/// OAuth client registration for the CedarNotes desktop app.
+///
+/// GENERATED FILE - do not edit directly. Edit GoogleOAuthConfig.swift.template
+/// and run Scripts/gen-oauth-config.sh, which injects the client ID/secret from
+/// the gitignored config/oauth-client.json (downloaded from Google Cloud
+/// Console). When no credentials file is present the app still builds and runs;
+/// calendar connect then reports that OAuth is not configured.
+///
+/// This is a "Desktop app" (installed application) client. Google explicitly
+/// treats installed-app client secrets as non-confidential; the consent screen
+/// is in Testing mode, so only listed test users can sign in until published.
+enum GoogleOAuthConfig {
+    static let clientID = "__GOOGLE_CLIENT_ID__"
+    static let clientSecret = "__GOOGLE_CLIENT_SECRET__"
+    /// True when real credentials were injected at build time.
+    static let isConfigured = !clientID.isEmpty && !clientID.contains("__")
+    static let authURL = URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+    static let tokenURL = URL(string: "https://oauth2.googleapis.com/token")!
+    static let eventsURL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+    static let calendarListURL = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+    static let scope = "https://www.googleapis.com/auth/calendar.readonly"
+}
