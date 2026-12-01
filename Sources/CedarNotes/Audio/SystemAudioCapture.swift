@@ -9,7 +9,11 @@ final class SystemAudioCapture: NSObject {
     private var stream: SCStream?
     private let converter: PCMConverter
     private let queue = DispatchQueue(label: "cedarnotes.systemaudio", qos: .userInitiated)
-    private var audioFile: AVAudioFile?
+    // The diarization WAV is written by hand (plain 16 kHz mono Int16 RIFF).
+    // AVAudioFile.write traps hard on edge cases (e.g. zero-frame buffers from a
+    // priming converter); a direct append cannot.
+    private var wavHandle: FileHandle?
+    private var wavDataBytes: UInt32 = 0
     private var fileFormat: AVAudioFormat?
 
     /// Called on an internal queue with 16 kHz mono buffers.
@@ -65,7 +69,12 @@ final class SystemAudioCapture: NSObject {
         ]
         if let fmt = AVAudioFormat(settings: wavSettings) {
             fileFormat = fmt
-            audioFile = try? AVAudioFile(forWriting: audioFileURL, settings: wavSettings)
+            FileManager.default.createFile(atPath: audioFileURL.path, contents: nil)
+            if let handle = try? FileHandle(forWritingTo: audioFileURL) {
+                wavHandle = handle
+                wavDataBytes = 0
+                writeWAVHeader(handle, dataBytes: 0)
+            }
         }
 
         let stream = SCStream(filter: filter, configuration: config, delegate: nil)
@@ -81,8 +90,25 @@ final class SystemAudioCapture: NSObject {
             try? await stream.stopCapture()
         }
         stream = nil
-        audioFile = nil
-        NSLog("CedarNotes: system-audio stop end")
+        if let handle = wavHandle {
+            writeWAVHeader(handle, dataBytes: wavDataBytes)
+            try? handle.close()
+        }
+        wavHandle = nil
+        NSLog("CedarNotes: system-audio stop end (%d wav bytes)", wavDataBytes)
+    }
+
+    /// Standard 44-byte RIFF/WAVE header for 16 kHz mono Int16 PCM.
+    private func writeWAVHeader(_ handle: FileHandle, dataBytes: UInt32) {
+        var header = Data()
+        func tag(_ s: String) { header.append(contentsOf: s.utf8) }
+        func u32(_ v: UInt32) { var le = v.littleEndian; header.append(Data(bytes: &le, count: 4)) }
+        func u16(_ v: UInt16) { var le = v.littleEndian; header.append(Data(bytes: &le, count: 2)) }
+        tag("RIFF"); u32(36 + dataBytes); tag("WAVE")
+        tag("fmt "); u32(16); u16(1); u16(1); u32(16000); u32(32000); u16(2); u16(16)
+        tag("data"); u32(dataBytes)
+        handle.seek(toFileOffset: 0)
+        handle.write(header)
     }
 
     private func handle(_ sampleBuffer: CMSampleBuffer) {
@@ -93,12 +119,18 @@ final class SystemAudioCapture: NSObject {
         }
         // Write original to disk (best effort) for later diarization.
         if trace { NSLog("CedarNotes: buffer #%d convert-for-file begin", buffersReceived) }
-        let raw = audioFile.flatMap { _ in fileFormat.flatMap { converter.convert(sampleBuffer, to: $0) } }
+        let raw = wavHandle.flatMap { _ in fileFormat.flatMap { converter.convert(sampleBuffer, to: $0) } }
         if trace { NSLog("CedarNotes: buffer #%d convert-for-file end (%@)", buffersReceived, raw == nil ? "nil" : "ok") }
-        if let audioFile, let raw {
-            if trace { NSLog("CedarNotes: buffer #%d wav write begin", buffersReceived) }
-            try? audioFile.write(from: raw)
+        if let handle = wavHandle, let raw, raw.frameLength > 0,
+           raw.format.commonFormat == .pcmFormatInt16, raw.format.channelCount == 1,
+           let channels = raw.int16ChannelData {
+            if trace { NSLog("CedarNotes: buffer #%d wav write begin (%d frames)", buffersReceived, raw.frameLength) }
+            let bytes = Int(raw.frameLength) * MemoryLayout<Int16>.size
+            handle.write(Data(bytes: channels[0], count: bytes))
+            wavDataBytes += UInt32(bytes)
             if trace { NSLog("CedarNotes: buffer #%d wav write end", buffersReceived) }
+        } else if trace {
+            NSLog("CedarNotes: buffer #%d wav write skipped (empty or unexpected format %@)", buffersReceived, raw.map { "\($0.format)" } ?? "nil")
         }
         if trace { NSLog("CedarNotes: buffer #%d convert-for-speech begin", buffersReceived) }
         if let converted = converter.convert(sampleBuffer) {
