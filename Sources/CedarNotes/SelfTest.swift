@@ -291,6 +291,8 @@ enum SelfTest {
     /// merely a stream that starts: plays known speech, records through the exact
     /// code a meeting uses, then measures the WAV the app would diarize later.
     static func runCaptureTest() -> Never {
+        print("INFO: capture-test begin")
+        fflush(stdout)
         let workURL = URL(fileURLWithPath: arg(after: "--capture-test") ?? NSTemporaryDirectory())
         let wavURL = workURL.appendingPathComponent("capture-probe.wav")
         try? FileManager.default.createDirectory(at: workURL, withIntermediateDirectories: true)
@@ -300,10 +302,14 @@ enum SelfTest {
         let outcome = Box<Bool>()
         Task {
             defer { done.signal() }
+            print("INFO: requesting shareable content")
+            fflush(stdout)
             guard await SystemAudioCapture.requestPermission() else {
                 print("FAIL: screen/system-audio permission not granted on this machine")
                 return
             }
+            print("INFO: permission ok, building capture")
+            fflush(stdout)
             let capture = SystemAudioCapture(converter: PCMConverter())
             do {
                 try await capture.start(audioFileURL: wavURL)
@@ -314,6 +320,8 @@ enum SelfTest {
             }
             // Play known speech while capturing, so silence in the WAV means the
             // pipeline lost it, not that nothing was playing.
+            print("INFO: playing speech")
+            fflush(stdout)
             let speaker = Process()
             speaker.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             speaker.arguments = ["-v", "Samantha", "Testing one two three. The quick brown fox jumps over the lazy dog."]
@@ -322,6 +330,7 @@ enum SelfTest {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await capture.stop()
             print("INFO: capture stopped, measuring \(wavURL.path)")
+            fflush(stdout)
 
             guard let data = try? Data(contentsOf: wavURL), data.count > 44 else {
                 print("FAIL: capture produced no WAV (or an empty one)")
