@@ -13,8 +13,15 @@ enum AudioVault {
         URL(fileURLWithPath: wavURL.path + ".enc")
     }
 
+    /// Key lookup, injectable for tests. Production path is the Keychain.
+    static var keyProvider: () -> [UInt8]? = { DatabaseKey.loadOrCreate() }
+
     /// Seal the WAV and remove the plaintext. Idempotent: an already-encrypted
     /// file is left alone, a missing file is a no-op.
+    ///
+    /// On ANY failure (key unavailable, seal error, write error) the plaintext
+    /// is KEPT and false is returned. Never delete the user's only copy of a
+    /// recording; the caller surfaces a loud warning instead.
     @discardableResult
     static func encrypt(at wavURL: URL) -> Bool {
         let fm = FileManager.default
@@ -24,10 +31,8 @@ enum AudioVault {
             try? fm.removeItem(at: wavURL)
             return true
         }
-        guard let key = DatabaseKey.loadOrCreate() else {
-            NSLog("CedarNotes: audio key unavailable; leaving \(wavURL.lastPathComponent) unencrypted is NOT acceptable, removing it")
-            // No plaintext fallback: better to drop the recording than store it open.
-            try? fm.removeItem(at: wavURL)
+        guard let key = keyProvider() else {
+            NSLog("CedarNotes: WARNING audio key unavailable; keeping \(wavURL.lastPathComponent) UNENCRYPTED - the caller must warn the user")
             return false
         }
         do {
@@ -39,7 +44,7 @@ enum AudioVault {
             NSLog("CedarNotes: encrypted meeting audio %@", wavURL.lastPathComponent)
             return true
         } catch {
-            NSLog("CedarNotes: audio encryption failed: \(error.localizedDescription)")
+            NSLog("CedarNotes: WARNING audio encryption failed (\(error.localizedDescription)); keeping \(wavURL.lastPathComponent) UNENCRYPTED - the caller must warn the user")
             return false
         }
     }

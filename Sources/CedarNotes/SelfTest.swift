@@ -457,6 +457,18 @@ enum SelfTest {
               !FileManager.default.fileExists(atPath: wavPath)
                 && !FileManager.default.fileExists(atPath: wavPath + ".enc"))
 
+        // Key unavailable: the vault must KEEP the plaintext and report
+        // failure - never drop the user's only copy of a recording.
+        let wavPath3 = dir + "/meeting-1001.wav"
+        try? wav.write(to: URL(fileURLWithPath: wavPath3))
+        let realProvider = AudioVault.keyProvider
+        AudioVault.keyProvider = { nil }
+        let noKeyResult = AudioVault.encrypt(at: URL(fileURLWithPath: wavPath3))
+        AudioVault.keyProvider = realProvider
+        check("audio: key unavailable keeps the plaintext WAV and reports failure",
+              noKeyResult == false && FileManager.default.fileExists(atPath: wavPath3))
+        try? FileManager.default.removeItem(atPath: wavPath3)
+
         try? FileManager.default.removeItem(atPath: dir)
         print(failures == 0 ? "DBKEY-TEST: ALL CHECKS PASSED" : "DBKEY-TEST: \(failures) FAILURES")
         fflush(stdout)

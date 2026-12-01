@@ -83,6 +83,14 @@ final class AppState: ObservableObject {
     /// Start recording. `manual` means the user clicked start; auto-detect will not stop it.
     func startRecording(appName: String, manual: Bool) {
         guard case .idle = recording else { return }
+        // Encryption preflight: refuse to record audio we cannot protect,
+        // and say so loudly BEFORE a word is captured. loadOrCreate also
+        // creates the key on first run, so nil means a real Keychain error.
+        guard DatabaseKey.loadOrCreate() != nil else {
+            NSLog("CedarNotes: WARNING audio key unavailable at record start; refusing to record unencrypted audio")
+            statusLine = "WARNING: the audio encryption key is unavailable, so recording was NOT started (audio would be stored unencrypted). Quit and relaunch CedarNotes; if this persists, check Keychain Access."
+            return
+        }
         manualSession = manual
         recording = .starting
         statusLine = "Starting capture…"
@@ -180,9 +188,16 @@ final class AppState: ObservableObject {
             youT?.stop()
             othersT?.stop()
             Database.shared.endMeeting(id: meetingId)
-            // Seal the recording before anything else touches it.
+            // Seal the recording before anything else touches it. On failure
+            // the vault keeps the plaintext; warn loudly, never drop it.
             let wavURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-            AudioVault.encrypt(at: wavURL)
+            if !AudioVault.encrypt(at: wavURL) {
+                NSLog("CedarNotes: WARNING recording \(wavURL.lastPathComponent) could not be encrypted; plaintext kept at \(wavURL.path)")
+                statusLine = "WARNING: this recording could not be encrypted. The UNENCRYPTED audio was kept at \(wavURL.path) so you don't lose it. Delete it there or quit and relaunch CedarNotes."
+                reloadMeetings()
+                await postProcess(meetingId: meetingId)
+                return
+            }
             reloadMeetings()
             statusLine = ""
             await postProcess(meetingId: meetingId)
