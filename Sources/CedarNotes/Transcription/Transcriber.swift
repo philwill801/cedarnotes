@@ -22,18 +22,11 @@ final class ChannelTranscriber {
     var onPartial: (String) -> Void = { _ in }
     /// Diagnostic hook: recognition task errors, reported before the auto-restart.
     var onError: (String) -> Void = { _ in }
-    /// Test-only: skip the on-device requirement (server recognition diagnostic).
-    var forceServerRecognition = false
-    /// User switch (default OFF): may this channel fall back to Apple's server-based
-    /// speech recognition when on-device recognition is unavailable? When false the
-    /// app is strict on-device and surfaces the fix instead of sending audio out.
-    var allowServerFallback = UserDefaults.standard.bool(forKey: "allowServerSpeech")
-    /// Terminal recognition failure the user must act on (strict on-device mode
-    /// with Dictation disabled). Called once, then this channel stops listening.
+    /// Terminal recognition failure the user must act on: on-device recognition
+    /// cannot run on this machine (Siri/Dictation disabled). CedarNotes is strict
+    /// on-device by design (Phil's decision): no server fallback exists. Called
+    /// once, then this channel stops listening.
     var onFatalError: (String) -> Void = { _ in }
-    /// True once on-device recognition proved unavailable at runtime (Siri/Dictation
-    /// disabled) and this channel fell back to Apple's server recognition (free).
-    private(set) var usingServerRecognition = false
     private var currentRequiresOnDevice = false
     private var callbackCount = 0
 
@@ -64,7 +57,7 @@ final class ChannelTranscriber {
         self.recognizer = recognizer
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if !forceServerRecognition, !usingServerRecognition, recognizer.supportsOnDeviceRecognition {
+        if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
         currentRequiresOnDevice = request.requiresOnDeviceRecognition
@@ -97,22 +90,12 @@ final class ChannelTranscriber {
                 let nsError = error as NSError
                 if self.currentRequiresOnDevice, nsError.domain == "kLSRErrorDomain", nsError.code == 201 {
                     // On-device speech assets are unavailable because Siri/Dictation
-                    // is disabled on this Mac.
-                    if self.allowServerFallback, !self.usingServerRecognition {
-                        // User opted in: fall back to Apple's server-based recognition
-                        // (free) so transcription keeps working. The flag lets callers
-                        // surface which mode produced the transcript.
-                        NSLog("CedarNotes: on-device recognition unavailable (Siri/Dictation disabled); falling back to server recognition (user enabled)")
-                        self.usingServerRecognition = true
-                        self.restart()
-                    } else if !self.allowServerFallback {
-                        // Strict on-device mode: tell the user how to fix it and stop
-                        // listening instead of restart-looping on a request that can
-                        // never succeed on this machine.
-                        NSLog("CedarNotes: on-device recognition unavailable (Siri/Dictation disabled); server fallback is off")
-                        self.onFatalError("On-device transcription needs Dictation. Enable it in System Settings > General > Keyboard, or turn on 'Allow server speech recognition' in CedarNotes.")
-                        self.stopTaskOnly()
-                    }
+                    // is disabled on this Mac. Strict on-device by design: tell the
+                    // user how to fix it and stop listening instead of
+                    // restart-looping on a request that can never succeed here.
+                    NSLog("CedarNotes: on-device recognition unavailable (Siri/Dictation disabled)")
+                    self.onFatalError("On-device transcription needs Dictation. Turn it on in System Settings > General > Keyboard > Dictation, then start recording again.")
+                    self.stopTaskOnly()
                     return
                 }
                 self.restart()

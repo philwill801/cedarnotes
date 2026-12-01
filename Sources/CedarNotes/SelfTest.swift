@@ -261,97 +261,73 @@ enum SelfTest {
             var fatal: String?
         }
         print("INFO: on-device recognition supported = \(ChannelTranscriber.onDeviceSupported)")
-        let forceServer = ProcessInfo.processInfo.environment["CEDARNOTES_FORCE_SERVER_SPEECH"] == "1"
-        if forceServer { print("INFO: SERVER-MODE diagnostic run (requiresOnDeviceRecognition skipped)") }
-
-        // One pass of the controlled WAV through a fresh ChannelTranscriber.
-        func runPass(allowFallback: Bool) -> (Collector, ChannelTranscriber) {
-            let collector = Collector()
-            let transcriber = ChannelTranscriber(channel: .others)
-            transcriber.allowServerFallback = allowFallback
-            transcriber.forceServerRecognition = forceServer
-            transcriber.onFinal = { text, t in collector.finals.append((text, t)) }
-            transcriber.onPartial = { _ in collector.partials += 1 }
-            transcriber.onError = { msg in
-                if collector.errors < 5 {
-                    collector.errors += 1
-                    print("INFO: recognition error \(collector.errors): \(msg)")
-                }
+        let collector = Collector()
+        let transcriber = ChannelTranscriber(channel: .others)
+        transcriber.onFinal = { text, t in collector.finals.append((text, t)) }
+        transcriber.onPartial = { _ in collector.partials += 1 }
+        transcriber.onError = { msg in
+            if collector.errors < 5 {
+                collector.errors += 1
+                print("INFO: recognition error \(collector.errors): \(msg)")
             }
-            transcriber.onFatalError = { msg in
-                collector.fatal = msg
-                print("INFO: fatal recognition error surfaced: \(msg)")
-            }
-            transcriber.start(meetingStart: Date())
-            let format = full.format
-            let total = Int(full.frameLength)
-            var pos = 0
-            while pos < total {
-                let n = min(16000, total - pos)
-                guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { break }
-                piece.frameLength = AVAudioFrameCount(n)
-                memcpy(piece.floatChannelData![0], full.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
-                transcriber.append(piece)
-                pos += n
-                spinMainRunLoop(0.1) // 1s of audio every 100ms: 10x real time
-            }
-            transcriber.endAudio()
-            // First recognition may need assets to materialize; allow up to 30s
-            // for finals, settling 2s after the first one arrives.
-            var waited = 0
-            while waited < 30 {
-                spinMainRunLoop(1)
-                waited += 1
-                if !collector.finals.isEmpty && waited >= 7 { break }
-                if collector.fatal != nil && waited >= 5 { break }
-            }
-            transcriber.stop()
-            for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
-            print("INFO: partial updates seen: \(collector.partials)")
-            return (collector, transcriber)
         }
-        func recognized(_ collector: Collector) -> Bool {
-            let joined = collector.finals.map { $0.0.lowercased() }.joined(separator: " ")
-            return !collector.finals.isEmpty && joined.contains("comfortable") && joined.contains("tier")
+        transcriber.onFatalError = { msg in
+            collector.fatal = msg
+            print("INFO: fatal recognition error surfaced: \(msg)")
         }
+        transcriber.start(meetingStart: Date())
 
-        // Phase 1: strict on-device (the app's default). Two honest outcomes:
-        // recognized on-device, or refused with the Dictation prompt on a machine
-        // where on-device cannot run. Anything else is a real failure.
-        print("--- pass 1: strict on-device (server fallback off) ---")
-        let (strict, strictT) = runPass(allowFallback: false)
-        if recognized(strict) {
-            let mode = strictT.usingServerRecognition || !ChannelTranscriber.onDeviceSupported
-                ? "server (this hardware has no on-device support)"
-                : "on-device (strict)"
-            print("INFO: recognition mode used = \(mode)")
-            print("PASS: transcription recognized the controlled speech [mode: \(mode)]")
+        let format = full.format
+        let total = Int(full.frameLength)
+        var pos = 0
+        while pos < total {
+            let n = min(16000, total - pos)
+            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { break }
+            piece.frameLength = AVAudioFrameCount(n)
+            memcpy(piece.floatChannelData![0], full.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
+            transcriber.append(piece)
+            pos += n
+            spinMainRunLoop(0.1) // 1s of audio every 100ms: 10x real time
+        }
+        transcriber.endAudio()
+        // First recognition may need assets to materialize; allow up to 30s for
+        // finals, settling 2s after the first one arrives. A fatal refusal ends
+        // the wait early.
+        var waited = 0
+        while waited < 30 {
+            spinMainRunLoop(1)
+            waited += 1
+            if !collector.finals.isEmpty && waited >= 7 { break }
+            if collector.fatal != nil && waited >= 5 { break }
+        }
+        transcriber.stop()
+
+        for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
+        print("INFO: partial updates seen: \(collector.partials)")
+        let joined = collector.finals.map { $0.0.lowercased() }.joined(separator: " ")
+        let recognizedOk = !collector.finals.isEmpty && joined.contains("comfortable") && joined.contains("tier")
+
+        // CedarNotes is strict on-device (no server fallback exists). Two honest
+        // outcomes on any machine:
+        //  1. On-device recognition works -> PASS [mode: on-device].
+        //  2. On-device cannot run (Siri/Dictation disabled, e.g. a headless CI
+        //     runner) -> the app MUST surface the Dictation prompt and stop
+        //     listening. That prompt path is what this machine can verify, and
+        //     the log says so loudly instead of claiming a transcription pass.
+        // Anything else (silence, unexpected error, no prompt) is a FAIL.
+        if recognizedOk {
+            print("PASS: on-device transcription recognized the controlled speech [mode: on-device]")
             fflush(stdout)
             exit(0)
         }
-        if forceServer {
-            print("FAIL: server-mode diagnostic did not recognize the expected words")
+        if collector.fatal != nil && collector.finals.isEmpty {
+            print("PASS: strict on-device mode surfaced the Dictation prompt and stopped (on-device unavailable on THIS machine; recognition itself NOT verified here)")
             fflush(stdout)
-            exit(1)
+            exit(0)
         }
-        guard strict.fatal != nil, !strictT.usingServerRecognition else {
-            let joined = strict.finals.map { $0.0.lowercased() }.joined(separator: " ")
-            print("FAIL: strict on-device transcription failed without the known Dictation-disabled refusal (got: \(joined.isEmpty ? "nothing" : joined))")
-            fflush(stdout)
-            exit(1)
-        }
-        print("INFO: strict mode correctly refused to fall back; on-device is unavailable on this machine")
-
-        // Phase 2: the opt-in switch on. Verifies the fallback path that a user
-        // gets after enabling 'Allow server speech recognition'.
-        print("--- pass 2: server fallback switch ON ---")
-        let (fallback, fallbackT) = runPass(allowFallback: true)
-        let ok = recognized(fallback) && fallbackT.usingServerRecognition
-        print(ok
-            ? "PASS: transcription recognized the controlled speech [mode: SERVER FALLBACK after user switch (on-device unavailable on this machine: Siri/Dictation disabled)]"
-            : "FAIL: server fallback did not recognize the expected words (usingServerRecognition=\(fallbackT.usingServerRecognition))")
+        print("FAIL: strict on-device transcription neither recognized the speech nor surfaced the Dictation prompt (got: \(joined.isEmpty ? "nothing" : joined))")
         fflush(stdout)
-        exit(ok ? 0 : 1)
+        exit(1)
     }
 
     // MARK: - --summarize-test
