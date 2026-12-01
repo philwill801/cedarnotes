@@ -269,7 +269,14 @@ enum SelfTest {
             usleep(100_000) // 1s of audio every 100ms: 10x real time
         }
         transcriber.endAudio()
-        Thread.sleep(forTimeInterval: 5)
+        // First on-device recognition may need assets to materialize; allow up to
+        // 30s for finals, settling 2s after the first one arrives.
+        var waited = 0
+        while waited < 30 {
+            Thread.sleep(forTimeInterval: 1)
+            waited += 1
+            if !collector.finals.isEmpty && waited >= 7 { break }
+        }
         transcriber.stop()
 
         for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
