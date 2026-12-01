@@ -16,7 +16,6 @@ jobs:
       - name: Consent-prompt interaction probe (can tests approve TCC prompts?)
         id: consent
         continue-on-error: true
-        continue-on-error: true
         run: |
           echo '--- can AppleScript drive the UI? (needs assistive access) ---'
           osascript -e 'tell application "System Events" to get name of first process whose background only is false' 2>&1 | head -3
@@ -91,7 +90,6 @@ jobs:
       - name: Populated UI screenshots (list, detail, menu popover)
         id: ui
         continue-on-error: true
-        continue-on-error: true
         run: |
           ./CedarNotes.app/Contents/MacOS/CedarNotes --uitest tests/ImporterTests/fixtures > "$RUNNER_TEMP/uitest.log" 2>&1 &
           APP_PID=$!
@@ -106,7 +104,6 @@ jobs:
 
       - name: Best-effort Dictation enable attempt (diagnostic only)
         id: dictation
-        continue-on-error: true
         continue-on-error: true
         run: |
           # The runner ships with Siri/Dictation disabled, which blocks on-device
@@ -123,7 +120,6 @@ jobs:
 
       - name: Speech transcription of controlled speech (strict on-device; prompt path verified when unavailable)
         id: speech
-        continue-on-error: true
         continue-on-error: true
         run: |
           cat > /tmp/click_allow.scpt <<'AS'
@@ -213,7 +209,6 @@ jobs:
       - name: Summary generation through the app's Summarizer
         id: summary
         continue-on-error: true
-        continue-on-error: true
         run: |
           rc=0
           ./CedarNotes.app/Contents/MacOS/CedarNotes --summarize-test || rc=$?
@@ -223,7 +218,6 @@ jobs:
       - name: Calendar service (PKCE, OAuth URL, loopback parse, Keychain, event parsing)
         id: calendar
         continue-on-error: true
-        continue-on-error: true
         run: |
           rc=0
           ./CedarNotes.app/Contents/MacOS/CedarNotes --calendar-test || rc=$?
@@ -232,7 +226,6 @@ jobs:
 
       - name: Database encryption at rest (SQLCipher codec, keys, plaintext migration)
         id: dbkey
-        continue-on-error: true
         continue-on-error: true
         run: |
           rc=0
