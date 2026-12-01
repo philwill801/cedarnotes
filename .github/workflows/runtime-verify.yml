@@ -193,7 +193,18 @@ jobs:
       - name: Summary generation through the app's Summarizer
         continue-on-error: true
         run: |
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --summarize-test; echo "summarize-test exit=$?"
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --summarize-test || rc=$?
+          echo "summarize-test exit=$rc"
+          exit $rc
+
+      - name: Calendar service (PKCE, OAuth URL, loopback parse, Keychain, event parsing)
+        continue-on-error: true
+        run: |
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --calendar-test || rc=$?
+          echo "calendar-test exit=$rc"
+          exit $rc
 
       - name: Upload verification artifacts
         if: always()

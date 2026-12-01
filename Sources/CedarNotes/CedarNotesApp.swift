@@ -14,6 +14,7 @@ struct CedarNotesApp: App {
         if SelfTest.transcribeTestInvoked { SelfTest.runTranscribeTest() }
         if SelfTest.summarizeTestInvoked { SelfTest.runSummarizeTest() }
         if SelfTest.captureTestInvoked { SelfTest.runCaptureTest() }
+        if SelfTest.calendarTestInvoked { SelfTest.runCalendarTest() }
     }
 
     var body: some Scene {

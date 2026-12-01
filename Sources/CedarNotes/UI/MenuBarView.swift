@@ -4,6 +4,7 @@ import AppKit
 /// Rich popover shown from the menu bar (window style).
 struct MenuBarView: View {
     @EnvironmentObject private var state: AppState
+    @ObservedObject private var calendar = CalendarMonitor.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -23,6 +24,9 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 10)
             }
+
+            calendarSection
+                .padding(.bottom, 10)
 
             if !state.meetings.isEmpty {
                 Text("RECENT")
@@ -179,6 +183,49 @@ struct MenuBarView: View {
     private var latestLiveText: String {
         if !state.liveOthers.isEmpty { return state.liveOthers }
         return state.liveYou
+    }
+
+    /// Calendar: Join & Record for an imminent event, or the connect affordance
+    /// when no Google account is linked yet.
+    @ViewBuilder private var calendarSection: some View {
+        if case .idle = state.recording {
+            if let event = calendar.actionableEvent(recordingTitle: nil) {
+                Button {
+                    state.joinAndRecord(event)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: event.joinURL != nil ? "video.fill" : "calendar")
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(event.joinURL != nil ? "Join & Record" : "Record meeting")
+                                .font(.caption.weight(.semibold))
+                            Text("\(event.title) · \(event.start.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(CedarTheme.accent)
+            } else if calendar.accounts.isEmpty {
+                Button {
+                    state.connectCalendar()
+                } label: {
+                    Label("Connect Google Calendar", systemImage: "calendar.badge.plus")
+                        .font(.caption)
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+            }
+            if !state.calendarStatus.isEmpty {
+                Text(state.calendarStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func openMainWindow() {

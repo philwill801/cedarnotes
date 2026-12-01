@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 /// Central orchestrator: capture, transcription, detection, summaries, speaker splitting.
 @MainActor
@@ -23,6 +24,7 @@ final class AppState: ObservableObject {
     }
 
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
+    @Published var calendarStatus: String = ""
 
     private let converter = PCMConverter()
     private var systemAudio: SystemAudioCapture?
@@ -43,6 +45,37 @@ final class AppState: ObservableObject {
 
     func reloadMeetings() {
         meetings = Database.shared.meetings()
+    }
+
+    // MARK: - Calendar
+
+    /// Interactive Google sign-in (the user completes it in their browser).
+    /// Works for any Google account; while the consent screen is in Testing mode
+    /// the account must be a listed test user.
+    func connectCalendar() {
+        calendarStatus = "Opening Google sign-in in your browser…"
+        Task {
+            do {
+                let account = try await GoogleCalendar.signIn()
+                calendarStatus = "Connected \(account.id)"
+                CalendarMonitor.shared.refreshAccounts()
+                CalendarMonitor.shared.poll()
+            } catch {
+                calendarStatus = "Calendar sign-in did not complete: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func disconnectCalendar(accountID: String) {
+        GoogleCalendar.remove(accountID: accountID)
+        CalendarMonitor.shared.refreshAccounts()
+    }
+
+    /// Join & Record: open the call link (when the event has one) and start a
+    /// manual recording titled after the event.
+    func joinAndRecord(_ event: CalendarEvent) {
+        if let url = event.joinURL { NSWorkspace.shared.open(url) }
+        startRecording(appName: event.title, manual: true)
     }
 
     // MARK: - Recording control

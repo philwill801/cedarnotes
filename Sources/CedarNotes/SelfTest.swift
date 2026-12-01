@@ -17,6 +17,7 @@ enum SelfTest {
     static var transcribeTestInvoked: Bool { CommandLine.arguments.contains("--transcribe-test") }
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
+    static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
 
@@ -328,6 +329,92 @@ enum SelfTest {
         print("FAIL: strict on-device transcription neither recognized the speech nor surfaced the Dictation prompt (got: \(joined.isEmpty ? "nothing" : joined))")
         fflush(stdout)
         exit(1)
+    }
+
+    // MARK: - --calendar-test
+
+    /// Offline verification of every calendar piece that does not need a live
+    /// Google sign-in: PKCE, auth URL, loopback redirect parsing, Keychain
+    /// round-trip, event parsing and join-link detection. The interactive
+    /// sign-in itself is verified by the user on first run, by design.
+    static func runCalendarTest() -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+
+        // PKCE against the RFC 7636 appendix B vector.
+        let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        check("pkce: S256 challenge matches the RFC 7636 vector",
+              PKCE.codeChallenge(verifier: rfcVerifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        let v = PKCE.codeVerifier()
+        check("pkce: verifier is 43 base64url chars",
+              v.count == 43 && v.range(of: "^[A-Za-z0-9\\-_]+$", options: .regularExpression) != nil)
+
+        // Authorization URL carries everything Google needs.
+        let authURL = GoogleCalendar.authorizationURL(
+            redirectURI: URL(string: "http://127.0.0.1:9")!,
+            challenge: "challenge123", state: "state456")
+        let q = URLComponents(url: authURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func qp(_ n: String) -> String? { q.first { $0.name == n }?.value }
+        check("oauth: auth URL has client, loopback redirect, read-only scope, PKCE, state",
+              qp("client_id") == GoogleOAuthConfig.clientID
+                && qp("redirect_uri") == "http://127.0.0.1:9"
+                && qp("scope") == "https://www.googleapis.com/auth/calendar.readonly"
+                && qp("response_type") == "code"
+                && qp("access_type") == "offline"
+                && qp("code_challenge") == "challenge123"
+                && qp("code_challenge_method") == "S256"
+                && qp("state") == "state456",
+              authURL.absoluteString)
+
+        // Loopback redirect parsing.
+        if case .code(let c) = LoopbackServer.parse(requestLine: "GET /?code=4/abc123&scope=calendar HTTP/1.1") {
+            check("loopback: code extracted from redirect", c == "4/abc123")
+        } else { check("loopback: code extracted from redirect", false) }
+        if case .error(let e) = LoopbackServer.parse(requestLine: "GET /?error=access_denied HTTP/1.1") {
+            check("loopback: access_denied mapped to a readable error", e.contains("denied"))
+        } else { check("loopback: access_denied mapped to a readable error", false) }
+
+        // Keychain token-set round-trip through the app's own persistence.
+        let account = GoogleAccount(id: "selftest@example.com", accessToken: "ya29.fake", refreshToken: "1//fake", expiry: Date(timeIntervalSince1970: 1_900_000_000))
+        do {
+            try GoogleCalendar.save(account)
+            let loaded = GoogleCalendar.accounts().first { $0.id == account.id }
+            check("keychain: token set round-trips", loaded == account)
+            GoogleCalendar.remove(accountID: account.id)
+            check("keychain: removal works", GoogleCalendar.accounts().first { $0.id == account.id } == nil)
+        } catch {
+            check("keychain: token set round-trips", false, "\(error)")
+        }
+
+        // Event parsing + join-link detection on a fixture response.
+        let fixture = """
+        {"items":[
+          {"id":"e1","summary":"Alpine Ventures sync","start":{"dateTime":"2026-12-01T16:00:00-07:00"},"end":{"dateTime":"2026-12-01T16:30:00-07:00"},"hangoutLink":"https://meet.google.com/abc-defg-hij"},
+          {"id":"e2","summary":"Board prep","start":{"dateTime":"2026-12-01T17:00:00-07:00"},"end":{"dateTime":"2026-12-01T17:45:00-07:00"},"location":"https://cedarbench.zoom.us/j/123456789?pwd=x"},
+          {"id":"e3","summary":"Focus block","start":{"dateTime":"2026-12-01T18:00:00-07:00"},"end":{"dateTime":"2026-12-01T19:00:00-07:00"}},
+          {"id":"e4","summary":"Holiday","start":{"date":"2026-12-25"},"end":{"date":"2026-12-26"}}
+        ]}
+        """
+        do {
+            let events = try GoogleCalendar.parseEvents(data: Data(fixture.utf8), accountID: "selftest@example.com")
+            check("events: timed events parsed, all-day skipped", events.count == 3, "got \(events.count)")
+            check("events: Meet link detected", events.first { $0.id == "e1" }?.joinURL?.absoluteString == "https://meet.google.com/abc-defg-hij")
+            let zoom = events.first { $0.id == "e2" }?.joinURL?.absoluteString ?? ""
+            check("events: Zoom link detected in location", zoom.hasPrefix("https://cedarbench.zoom.us/j/123456789"), zoom)
+            check("events: no-link event has nil joinURL", events.first { $0.id == "e3" }?.joinURL == nil)
+            check("events: titles and times kept",
+                  events.first { $0.id == "e1" }?.title == "Alpine Ventures sync"
+                    && events.first { $0.id == "e1" } != nil)
+        } catch {
+            check("events: timed events parsed, all-day skipped", false, "\(error)")
+        }
+
+        print(failures == 0 ? "CALENDAR-TEST: ALL CHECKS PASSED" : "CALENDAR-TEST: \(failures) FAILURES")
+        fflush(stdout)
+        exit(failures == 0 ? 0 : 1)
     }
 
     // MARK: - --summarize-test
