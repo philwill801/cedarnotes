@@ -5,3 +5,4 @@ CedarNotes.app/
 Resources/models/
 __pycache__/
 *.pyc
+config/

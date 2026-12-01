@@ -175,6 +175,10 @@ final class AppState: ObservableObject {
             NSLog("CedarNotes: summary unavailable: \(reason)")
             Database.shared.setSummary(meetingId: meetingId, summary: "")
         }
+
+        // People and companies mentioned (on-device NaturalLanguage)
+        let title = Database.shared.meetings().first { $0.id == meetingId }?.title ?? ""
+        EntityExtractor.refresh(meetingId: meetingId, title: title)
     }
 
     func summarize(meetingId: Int64) {
@@ -241,6 +245,7 @@ final class AppState: ObservableObject {
             if let note = meeting.noteText, !note.isEmpty {
                 Database.shared.setSummary(meetingId: id, summary: String(note.prefix(6000)))
             }
+            EntityExtractor.refresh(meetingId: id, title: meeting.title)
             added += 1
         }
         if imported.isEmpty {

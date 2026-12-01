@@ -5,6 +5,8 @@ struct MeetingDetailView: View {
     let meeting: Meeting
 
     @State private var segments: [Segment] = []
+    @State private var peopleEntities: [String] = []
+    @State private var orgEntities: [String] = []
     @State private var renameFrom: String?
     @State private var renameTo: String = ""
     @State private var copied = false
@@ -170,6 +172,20 @@ struct MeetingDetailView: View {
                 }
             }
 
+            if !peopleEntities.isEmpty || !orgEntities.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !peopleEntities.isEmpty {
+                        Label("People: " + peopleEntities.joined(separator: ", "), systemImage: "person.fill")
+                    }
+                    if !orgEntities.isEmpty {
+                        Label("Companies: " + orgEntities.joined(separator: ", "), systemImage: "building.2.fill")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            }
+
             if !meeting.summary.isEmpty {
                 summaryCard
             } else if meeting.status != "recording" && !segments.isEmpty {
@@ -220,6 +236,9 @@ struct MeetingDetailView: View {
 
     private func reload() {
         segments = Database.shared.segments(meetingId: meeting.id)
+        let found = Database.shared.entities(meetingId: meeting.id)
+        peopleEntities = found.people
+        orgEntities = found.organizations
     }
 
     private func copyTranscript() {

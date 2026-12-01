@@ -45,6 +45,7 @@ enum SelfTest {
             if let note = meeting.noteText, !note.isEmpty {
                 Database.shared.setSummary(meetingId: id, summary: String(note.prefix(6000)))
             }
+            EntityExtractor.refresh(meetingId: id, title: meeting.title)
             added += 1
         }
         return added
@@ -78,6 +79,12 @@ enum SelfTest {
         // "onboarding" is in the Zoom fixture's transcript text (speaker labels are
         // stripped into channels, so a name is not a valid search term).
         check("store: full-text search finds imported content", !Database.shared.search("onboarding").isEmpty)
+
+        // People and companies are pulled out of the meeting text on-device.
+        let entityMeeting = stored.first { $0.title.contains("Alpine Ventures") }
+        let found = entityMeeting.map { Database.shared.entities(meetingId: $0.id) }
+        check("entities: company pulled from imported note", found?.organizations.contains("Alpine Ventures") == true, (found?.organizations ?? []).joined(separator: ", "))
+        check("entities: person pulled from imported note", found?.people.contains("Sarah Chen") == true, (found?.people ?? []).joined(separator: ", "))
 
         do {
             let folder = work.appendingPathComponent("CedarNotes export", isDirectory: true)
@@ -294,10 +301,16 @@ enum SelfTest {
 
         for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
         print("INFO: partial updates seen: \(collector.partials)")
+        let mode = transcriber.forceServerRecognition
+            ? "server-mode diagnostic (env override, test-only)"
+            : transcriber.usingServerRecognition
+                ? "SERVER FALLBACK (on-device unavailable on this machine: Siri/Dictation disabled)"
+                : "on-device"
+        print("INFO: recognition mode used = \(mode)")
         let joined = collector.finals.map { $0.0.lowercased() }.joined(separator: " ")
         let ok = !collector.finals.isEmpty && joined.contains("comfortable") && joined.contains("tier")
         print(ok
-            ? "PASS: on-device transcription recognized the controlled speech"
+            ? "PASS: transcription recognized the controlled speech [mode: \(mode)]"
             : "FAIL: transcription did not recognize the expected words (got: \(joined.isEmpty ? "nothing" : joined))")
         fflush(stdout)
         exit(ok ? 0 : 1)

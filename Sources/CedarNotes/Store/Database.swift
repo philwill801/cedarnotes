@@ -125,6 +125,15 @@ final class Database {
             display_name TEXT NOT NULL DEFAULT ''
         );
         """)
+        exec("""
+        CREATE TABLE IF NOT EXISTS entities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            UNIQUE(meeting_id, kind, name)
+        );
+        """)
     }
 
     @discardableResult
@@ -179,6 +188,39 @@ final class Database {
         bindText(stmt, 1, summary)
         sqlite3_bind_int64(stmt, 2, meetingId)
         sqlite3_step(stmt)
+    }
+
+    /// Replace a meeting's extracted entities (people / organizations).
+    func setEntities(meetingId: Int64, people: [String], organizations: [String]) {
+        let del = prepare("DELETE FROM entities WHERE meeting_id = ?;")
+        sqlite3_bind_int64(del, 1, meetingId)
+        sqlite3_step(del)
+        sqlite3_finalize(del)
+        for (kind, names) in [("person", people), ("organization", organizations)] {
+            for name in names {
+                let stmt = prepare("INSERT OR IGNORE INTO entities (meeting_id, kind, name) VALUES (?, ?, ?);")
+                sqlite3_bind_int64(stmt, 1, meetingId)
+                bindText(stmt, 2, kind)
+                bindText(stmt, 3, name)
+                sqlite3_step(stmt)
+                sqlite3_finalize(stmt)
+            }
+        }
+    }
+
+    /// A meeting's extracted entities, people first then organizations, each in stored order.
+    func entities(meetingId: Int64) -> (people: [String], organizations: [String]) {
+        var people: [String] = []
+        var organizations: [String] = []
+        let stmt = prepare("SELECT kind, name FROM entities WHERE meeting_id = ? ORDER BY id;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, meetingId)
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let kind = columnText(stmt, 0)
+            let name = columnText(stmt, 1)
+            if kind == "person" { people.append(name) } else if kind == "organization" { organizations.append(name) }
+        }
+        return (people, organizations)
     }
 
     func deleteMeeting(id: Int64) {

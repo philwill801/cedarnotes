@@ -24,6 +24,10 @@ final class ChannelTranscriber {
     var onError: (String) -> Void = { _ in }
     /// Test-only: skip the on-device requirement (server recognition diagnostic).
     var forceServerRecognition = false
+    /// True once on-device recognition proved unavailable at runtime (Siri/Dictation
+    /// disabled) and this channel fell back to Apple's server recognition (free).
+    private(set) var usingServerRecognition = false
+    private var currentRequiresOnDevice = false
     private var callbackCount = 0
 
     static var onDeviceSupported: Bool {
@@ -53,9 +57,10 @@ final class ChannelTranscriber {
         self.recognizer = recognizer
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if !forceServerRecognition, recognizer.supportsOnDeviceRecognition {
+        if !forceServerRecognition, !usingServerRecognition, recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
+        currentRequiresOnDevice = request.requiresOnDeviceRecognition
         if #available(macOS 13, *) {
             request.addsPunctuation = true
         }
@@ -82,6 +87,16 @@ final class ChannelTranscriber {
             if let error {
                 // Recognition tasks end after long silences; restart to keep listening.
                 self.onError(String(describing: error))
+                let nsError = error as NSError
+                if self.currentRequiresOnDevice, !self.usingServerRecognition,
+                   nsError.domain == "kLSRErrorDomain", nsError.code == 201 {
+                    // On-device speech assets are unavailable because Siri/Dictation
+                    // is disabled on this Mac. Fall back to Apple's server-based
+                    // recognition (free) so transcription keeps working; the flag
+                    // lets callers surface which mode produced the transcript.
+                    NSLog("CedarNotes: on-device recognition unavailable (Siri/Dictation disabled); falling back to server recognition")
+                    self.usingServerRecognition = true
+                }
                 self.restart()
             }
         }

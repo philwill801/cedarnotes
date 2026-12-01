@@ -90,7 +90,7 @@ jobs:
           cat "$RUNNER_TEMP/uitest.log"
           kill $APP_PID 2>/dev/null || true
 
-      - name: On-device transcription of controlled speech through the app's transcriber
+      - name: Speech transcription of controlled speech (on-device, honest server fallback)
         continue-on-error: true
         run: |
           cat > /tmp/click_allow.scpt <<'AS'
@@ -162,11 +162,9 @@ jobs:
           wait $APP_PID || rc=$?
           cat transcribe.log
           echo "transcribe-test exit=$rc"
-          if ! grep -q 'PASS: on-device transcription' transcribe.log; then
-            echo '--- on-device produced no verdict; SERVER-MODE diagnostic (env override, test-only) ---'
-            CEDARNOTES_FORCE_SERVER_SPEECH=1 ./CedarNotes.app/Contents/MacOS/CedarNotes --transcribe-test "$RUNNER_TEMP/voices/b1.wav" > transcribe-server.log 2>&1 || true
-            cat transcribe-server.log
-          fi
+          # Honest verdict: the step goes red when no mode recognized the speech.
+          # The PASS line itself names the mode (on-device vs SERVER FALLBACK).
+          exit $rc
 
       - name: Install Ollama (free local summary engine)
         run: |
