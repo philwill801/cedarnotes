@@ -64,6 +64,13 @@ struct MenuBarView: View {
                     .font(.caption)
                 Spacer()
             }
+            HStack {
+                Toggle("Allow server speech recognition", isOn: $state.allowServerSpeech)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Off (default): strict on-device transcription. On: if on-device recognition is unavailable, audio is sent to Apple's free speech service instead.")
+                Spacer()
+            }
             .padding(.bottom, 8)
 
             HStack {

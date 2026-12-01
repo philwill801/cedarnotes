@@ -21,6 +21,12 @@ final class AppState: ObservableObject {
     @Published var autoDetect: Bool {
         didSet { UserDefaults.standard.set(autoDetect, forKey: "autoDetect") }
     }
+    /// Default OFF: strict on-device transcription. When on, the app may fall back
+    /// to Apple's server-based speech recognition (free, audio leaves the device)
+    /// if on-device recognition is unavailable (Siri/Dictation disabled).
+    @Published var allowServerSpeech: Bool {
+        didSet { UserDefaults.standard.set(allowServerSpeech, forKey: "allowServerSpeech") }
+    }
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
 
     private let converter = PCMConverter()
@@ -36,6 +42,7 @@ final class AppState: ObservableObject {
 
     private init() {
         autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
+        allowServerSpeech = UserDefaults.standard.bool(forKey: "allowServerSpeech")
         reloadMeetings()
         startDetector()
     }
@@ -68,6 +75,14 @@ final class AppState: ObservableObject {
             let micCap = MicCapture(converter: converter)
             let youT = ChannelTranscriber(channel: .you)
             let othersT = ChannelTranscriber(channel: .others)
+            youT.allowServerFallback = allowServerSpeech
+            othersT.allowServerFallback = allowServerSpeech
+            youT.onFatalError = { [weak self] msg in
+                Task { @MainActor in self?.statusLine = msg }
+            }
+            othersT.onFatalError = { [weak self] msg in
+                Task { @MainActor in self?.statusLine = msg }
+            }
 
             youT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
