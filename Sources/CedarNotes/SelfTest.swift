@@ -3,37 +3,32 @@ import Speech
 import AVFoundation
 import ScreenCaptureKit
 
-/// Headless runtime verification, used by CI:
-///   CedarNotes --selftest <fixturesDir> <workDir>
+/// Headless runtime verification modes, used by CI:
+///   CedarNotes --selftest <fixturesDir> <workDir>   import -> SQLite -> export + permission probes
+///   CedarNotes --split-test <call.wav>              diarization -> speaker-to-transcript assignment
+///   CedarNotes --transcribe-test <speech.wav>       on-device transcription of controlled speech
+///   CedarNotes --summarize-test                     local summary generation (Apple Intelligence / Ollama)
 ///
-/// Runs the app's real import -> SQLite -> export path against the test
-/// fixtures inside the actual app binary, then reports macOS
-/// privacy-permission state read-only (nothing is requested, prompted,
-/// or recorded). Exits non-zero if any functional check fails.
+/// Nothing here requests a permission interactively without a timeout, records
+/// audio, or touches the network beyond the app's own local engines.
 enum SelfTest {
     static var invoked: Bool { CommandLine.arguments.contains("--selftest") }
+    static var splitTestInvoked: Bool { CommandLine.arguments.contains("--split-test") }
+    static var transcribeTestInvoked: Bool { CommandLine.arguments.contains("--transcribe-test") }
+    static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
 
-    private final class Box: @unchecked Sendable { var value = "timed out after 20s" }
+    private final class Box<T>: @unchecked Sendable { var value: T? }
 
-    static func run() -> Never {
-        var failures = 0
-        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
-            print("\(ok ? "PASS" : "FAIL"): \(name)\(detail.isEmpty ? "" : " (\(detail))")")
-            if !ok { failures += 1 }
-        }
-
+    private static func arg(after flag: String) -> String? {
         let args = CommandLine.arguments
-        let fixtures = URL(fileURLWithPath: args.count > 2 ? args[2] : "tests/ImporterTests/fixtures")
-        let work = URL(fileURLWithPath: args.count > 3 ? args[3] : NSTemporaryDirectory() + "cedarnotes-selftest")
+        guard let i = args.firstIndex(of: flag), args.count > i + 1 else { return nil }
+        return args[i + 1]
+    }
 
-        try? FileManager.default.removeItem(at: work)
-        let dbDir = work.appendingPathComponent("db", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
-        setenv("CEDARNOTES_DB_DIR", dbDir.path, 1)
-
-        // 1. Import through the app's exact path (NotesImporter -> Database).
+    /// The app's exact import path, shared by --selftest and --uitest seeding.
+    @discardableResult
+    static func importIntoLibrary(fixtures: URL) -> Int {
         let imported = NotesImporter.collect(from: [fixtures])
-        check("import: fixtures collected", imported.count == 4, "got \(imported.count)")
         var added = 0
         for meeting in imported {
             if Database.shared.meetingExists(title: meeting.title, startedAt: meeting.date) { continue }
@@ -51,6 +46,29 @@ enum SelfTest {
             }
             added += 1
         }
+        return added
+    }
+
+    // MARK: - --selftest
+
+    static func run() -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print("\(ok ? "PASS" : "FAIL"): \(name)\(detail.isEmpty ? "" : " (\(detail))")")
+            if !ok { failures += 1 }
+        }
+
+        let fixtures = URL(fileURLWithPath: arg(after: "--selftest") ?? "tests/ImporterTests/fixtures")
+        let work = URL(fileURLWithPath: arg(after: "--selftest-work") ?? NSTemporaryDirectory() + "cedarnotes-selftest")
+
+        try? FileManager.default.removeItem(at: work)
+        let dbDir = work.appendingPathComponent("db", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
+        setenv("CEDARNOTES_DB_DIR", dbDir.path, 1)
+
+        let imported = NotesImporter.collect(from: [fixtures])
+        check("import: fixtures collected", imported.count == 4, "got \(imported.count)")
+        let added = importIntoLibrary(fixtures: fixtures)
         let stored = Database.shared.meetings()
         check("store: meetings persisted in SQLite", stored.count == added && added > 0, "\(stored.count) of \(added)")
         let expectedSegs = imported.reduce(0) { $0 + $1.segments.count }
@@ -60,7 +78,6 @@ enum SelfTest {
         // stripped into channels, so a name is not a valid search term).
         check("store: full-text search finds imported content", !Database.shared.search("onboarding").isEmpty)
 
-        // 2. Export through the app's exact path (Database -> NotesExporter).
         do {
             let folder = work.appendingPathComponent("CedarNotes export", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -97,7 +114,6 @@ enum SelfTest {
             check("export: completed without error", false, error.localizedDescription)
         }
 
-        // 3. Read-only privacy probes: what a fresh, unconsented Mac reports.
         print("INFO: speechRecognition authorization = \(describe(SFSpeechRecognizer.authorizationStatus()))")
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
         print("INFO: speech recognizer available = \(recognizer?.isAvailable ?? false), on-device supported = \(recognizer?.supportsOnDeviceRecognition ?? false)")
@@ -108,7 +124,7 @@ enum SelfTest {
         check("permissions: all usage descriptions present in built app", plistOK)
 
         if #available(macOS 14.4, *) {
-            let box = Box()
+            let box = Box<String>()
             let done = DispatchSemaphore(value: 0)
             Task {
                 do {
@@ -120,7 +136,7 @@ enum SelfTest {
                 done.signal()
             }
             _ = done.wait(timeout: .now() + 20)
-            print("INFO: ScreenCaptureKit shareable-content probe = \(box.value)")
+            print("INFO: ScreenCaptureKit shareable-content probe = \(box.value ?? "timed out after 20s")")
         } else {
             print("INFO: ScreenCaptureKit probe skipped (needs macOS 14.4+)")
         }
@@ -128,6 +144,186 @@ enum SelfTest {
         print(failures == 0 ? "SELFTEST: ALL CHECKS PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
         fflush(stdout)
         exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: - --split-test
+
+    /// Full speaker chain: real wav -> venv python -> diarization windows ->
+    /// the app's relabeling of its "Others" transcript segments.
+    static func runSplitTest() -> Never {
+        guard let path = arg(after: "--split-test") else {
+            print("FAIL: --split-test needs a wav path")
+            exit(1)
+        }
+        let dbDir = NSTemporaryDirectory() + "cedarnotes-splittest"
+        try? FileManager.default.removeItem(atPath: dbDir)
+        setenv("CEDARNOTES_DB_DIR", dbDir, 1)
+
+        let meetingId = Database.shared.createImportedMeeting(
+            title: "Split test call",
+            appName: "Test",
+            startedAt: Date().addingTimeInterval(-30),
+            endedAt: Date()
+        )
+        // One transcript turn per voice turn in the synthetic call (their exact
+        // wording is irrelevant; timestamps are what get mapped).
+        let turns: [(TimeInterval, String)] = [
+            (3.0, "turn one transcript"),
+            (9.5, "turn two transcript"),
+            (15.0, "turn three transcript"),
+            (18.5, "turn four transcript"),
+        ]
+        for (t, text) in turns {
+            Database.shared.addSegment(meetingId: meetingId, t: t, channel: "Others", text: text)
+        }
+
+        final class Outcome: @unchecked Sendable { var labels: [String]?; var error: String? }
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                outcome.labels = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: URL(fileURLWithPath: path))
+            } catch {
+                outcome.error = "\(error)"
+            }
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 180) == .timedOut {
+            print("FAIL: speaker split timed out after 180s")
+            exit(1)
+        }
+        if let error = outcome.error {
+            print("FAIL: speaker split errored: \(error)")
+            exit(1)
+        }
+        let segments = Database.shared.segments(meetingId: meetingId)
+        for seg in segments { print("INFO: segment t=\(seg.t)s -> \(seg.channel)") }
+        let labels = segments.map { $0.channel }
+        let distinct = Set(labels)
+        let alternating = labels.count == 4 && labels[0] == labels[2] && labels[1] == labels[3] && labels[0] != labels[1]
+        let ok = distinct.count == 2 && alternating && !labels.contains("Others")
+        print(ok
+            ? "PASS: four Others turns relabeled as two alternating speakers (\(distinct.sorted().joined(separator: ", ")))"
+            : "FAIL: speaker assignment wrong (labels: \(labels))")
+        fflush(stdout)
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - --transcribe-test
+
+    /// Feed controlled speech through the app's real ChannelTranscriber.
+    /// Exit 2 means blocked by something a headless runner cannot do (reported, not failed).
+    static func runTranscribeTest() -> Never {
+        guard let path = arg(after: "--transcribe-test") else {
+            print("FAIL: --transcribe-test needs a wav path")
+            exit(1)
+        }
+
+        let authBox = Box<SFSpeechRecognizerAuthorizationStatus>()
+        let authDone = DispatchSemaphore(value: 0)
+        SFSpeechRecognizer.requestAuthorization { status in
+            authBox.value = status
+            authDone.signal()
+        }
+        if authDone.wait(timeout: .now() + 25) == .timedOut {
+            print("BLOCKED: speech authorization prompt could not be answered headless (25s timeout)")
+            exit(2)
+        }
+        let status = authBox.value ?? .notDetermined
+        print("INFO: speech authorization after request = \(describe(status))")
+        guard status == .authorized else {
+            print("BLOCKED: speech recognition not authorized on this machine without an interactive grant")
+            exit(2)
+        }
+
+        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else {
+            print("FAIL: cannot open \(path)")
+            exit(1)
+        }
+
+        final class Collector: @unchecked Sendable {
+            var finals: [(String, TimeInterval)] = []
+            var partials = 0
+        }
+        let collector = Collector()
+        let transcriber = ChannelTranscriber(channel: .others)
+        transcriber.onFinal = { text, t in collector.finals.append((text, t)) }
+        transcriber.onPartial = { _ in collector.partials += 1 }
+        transcriber.start(meetingStart: Date())
+
+        let format = file.processingFormat
+        let chunk: AVAudioFrameCount = 16000
+        while true {
+            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { break }
+            do {
+                try file.read(into: piece, frameCount: chunk)
+            } catch {
+                print("FAIL: reading wav: \(error.localizedDescription)")
+                exit(1)
+            }
+            if piece.frameLength == 0 { break }
+            transcriber.append(piece)
+            usleep(100_000) // 1s of audio every 100ms: 10x real time
+        }
+        transcriber.endAudio()
+        Thread.sleep(forTimeInterval: 5)
+        transcriber.stop()
+
+        for (text, t) in collector.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
+        print("INFO: partial updates seen: \(collector.partials)")
+        let joined = collector.finals.map { $0.0.lowercased() }.joined(separator: " ")
+        let ok = !collector.finals.isEmpty && joined.contains("comfortable") && joined.contains("tier")
+        print(ok
+            ? "PASS: on-device transcription recognized the controlled speech"
+            : "FAIL: transcription did not recognize the expected words (got: \(joined.isEmpty ? "nothing" : joined))")
+        fflush(stdout)
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - --summarize-test
+
+    static func runSummarizeTest() -> Never {
+        let transcript = """
+        [00:00:00] Phil: Morning. Goal today is locking the Q1 launch plan.
+        [00:00:12] Justin: The pricing page is the only open item. I reviewed the numbers yesterday.
+        [00:00:25] Phil: I am comfortable with the mid tier as long as support is included.
+        [00:00:31] Justin: Agreed. Decision: we launch with the mid tier, support bundled.
+        [00:00:40] Phil: I will send the final draft tomorrow morning.
+        [00:00:44] Justin: And I will update the pricing page by Thursday. We ship Friday.
+        """
+        final class Outcome: @unchecked Sendable { var outcome: SummaryOutcome? }
+        let box = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        Task {
+            box.outcome = await Summarizer.summarize(transcript: transcript)
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 300) == .timedOut {
+            print("BLOCKED: summary generation timed out after 300s")
+            exit(2)
+        }
+        switch box.outcome {
+        case .text(let text)?:
+            print("INFO: summary output begin")
+            print(text)
+            print("INFO: summary output end")
+            let upper = text.uppercased()
+            let ok = upper.contains("SUMMARY") && upper.contains("ACTION")
+                && (upper.contains("MID TIER") || upper.contains("PRICING"))
+            print(ok
+                ? "PASS: local summary engine produced the structured summary"
+                : "FAIL: summary missing required sections or content")
+            fflush(stdout)
+            exit(ok ? 0 : 1)
+        case .unavailable(let reason)?:
+            print("BLOCKED: no local summary engine available: \(reason)")
+            fflush(stdout)
+            exit(2)
+        case nil:
+            print("BLOCKED: summarize returned nothing")
+            fflush(stdout)
+            exit(2)
+        }
     }
 
     private static func describe(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {

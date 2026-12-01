@@ -7,9 +7,12 @@ struct CedarNotesApp: App {
     @StateObject private var state = AppState.shared
 
     init() {
-        // Headless CI verification: `CedarNotes --selftest <fixtures> <workDir>`
-        // runs checks and exits before any UI or app state comes up.
+        // Headless CI verification: these flags run checks and exit before any
+        // UI or app state comes up.
         if SelfTest.invoked { SelfTest.run() }
+        if SelfTest.splitTestInvoked { SelfTest.runSplitTest() }
+        if SelfTest.transcribeTestInvoked { SelfTest.runTranscribeTest() }
+        if SelfTest.summarizeTestInvoked { SelfTest.runSummarizeTest() }
     }
 
     var body: some Scene {
@@ -63,6 +66,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 NSLog("CedarNotes --show-window: hosted ContentView, \(NSApp.windows.count) window(s)")
+            }
+        }
+        // CI visual pass over a seeded library: list -> detail -> menu popover.
+        if CommandLine.arguments.contains("--uitest") {
+            let args = CommandLine.arguments
+            if let idx = args.firstIndex(of: "--uitest"), args.count > idx + 1 {
+                let added = SelfTest.importIntoLibrary(fixtures: URL(fileURLWithPath: args[idx + 1]))
+                NSLog("CedarNotes --uitest: seeded \(added) meeting(s)")
+            }
+            NSApp.setActivationPolicy(.regular)
+            let window = NSWindow(
+                contentRect: NSRect(x: 160, y: 120, width: 980, height: 640),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "CedarNotes"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                window.contentView = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
+                if let meeting = AppState.shared.meetings.sorted(by: { $0.startedAt > $1.startedAt }).first {
+                    window.contentView = NSHostingView(rootView: MeetingDetailView(meeting: meeting).environmentObject(AppState.shared))
+                    window.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 17) {
+                window.setContentSize(NSSize(width: 380, height: 560))
+                window.contentView = NSHostingView(
+                    rootView: MenuBarView().environmentObject(AppState.shared).frame(width: 380, height: 560)
+                )
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
     }

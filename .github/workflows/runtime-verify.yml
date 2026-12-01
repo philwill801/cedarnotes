@@ -13,10 +13,14 @@ jobs:
       - name: Build CedarNotes.app
         run: bash build.sh
 
-      - name: In-app self-test (import -> SQLite -> export through the real app binary)
+      - name: Audio environment probe (what can this machine capture?)
+        continue-on-error: true
         run: |
-          set -o pipefail
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --selftest tests/ImporterTests/fixtures "$RUNNER_TEMP/selftest" 2>&1 | tee selftest.log
+          system_profiler SPAudioDataType || true
+          echo '--- say playback test ---'
+          say "playback probe" && echo "playback-ok" || echo "playback-failed rc=$?"
+          echo '--- capture probe ---'
+          swift tests/audio_probe.swift 2>&1 | tail -12
 
       - name: Diarization setup, exactly what Phil runs
         run: bash Resources/setup-diarization.sh
@@ -24,7 +28,6 @@ jobs:
       - name: Two-speaker call from the Mac's own voices
         run: |
           T="$RUNNER_TEMP/voices"; mkdir -p "$T"
-          echo "Available voices:"; say -v '?' | head -20
           V1=""; V2=""
           for V in Samantha Alex Daniel Albert Karen Bahh Fred; do
             if say -v '?' | awk -v v="$V" '$1==v {found=1} END{exit !found}'; then
@@ -46,15 +49,43 @@ jobs:
           cat "$T/diar.json"
           python3 tests/check_diarization.py "$T/diar.json"
 
-      - name: Launch the app and attempt a UI screenshot
+      - name: In-app self-test (import -> SQLite -> export through the real app binary)
+        run: |
+          set -o pipefail
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --selftest tests/ImporterTests/fixtures --selftest-work "$RUNNER_TEMP/selftest" 2>&1 | tee selftest.log
+
+      - name: Speaker assignment (diarization -> transcript relabeling in the app)
+        run: ./CedarNotes.app/Contents/MacOS/CedarNotes --split-test "$RUNNER_TEMP/voices/call.wav"
+
+      - name: On-device transcription of controlled speech through the app's transcriber
         continue-on-error: true
         run: |
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --show-window > "$RUNNER_TEMP/app-launch.log" 2>&1 &
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --transcribe-test "$RUNNER_TEMP/voices/b1.wav"; echo "transcribe-test exit=$?"
+
+      - name: Install Ollama (free local summary engine)
+        run: |
+          brew install ollama
+          nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          sleep 5
+          ollama pull llama3.2:3b
+
+      - name: Summary generation through the app's Summarizer
+        continue-on-error: true
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --summarize-test; echo "summarize-test exit=$?"
+
+      - name: Populated UI screenshots (list, detail, menu popover)
+        continue-on-error: true
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --uitest tests/ImporterTests/fixtures > "$RUNNER_TEMP/uitest.log" 2>&1 &
           APP_PID=$!
-          sleep 18
-          cat "$RUNNER_TEMP/app-launch.log"
-          if kill -0 $APP_PID 2>/dev/null; then echo "app process alive 15s after launch"; else echo "app exited early; log follows"; cat "$RUNNER_TEMP/app-launch.log"; fi
-          if screencapture -x "$RUNNER_TEMP/ui.png"; then echo "screenshot captured"; ls -la "$RUNNER_TEMP/ui.png"; else echo "screenshot failed rc=$?"; fi
+          sleep 8
+          screencapture -x "$RUNNER_TEMP/ui-list.png" && echo "ui-list captured"
+          sleep 8
+          screencapture -x "$RUNNER_TEMP/ui-detail.png" && echo "ui-detail captured"
+          sleep 8
+          screencapture -x "$RUNNER_TEMP/ui-popover.png" && echo "ui-popover captured"
+          cat "$RUNNER_TEMP/uitest.log"
           kill $APP_PID 2>/dev/null || true
 
       - name: Upload verification artifacts
@@ -65,5 +96,7 @@ jobs:
           if-no-files-found: warn
           path: |
             selftest.log
-            ${{ runner.temp }}/ui.png
+            ${{ runner.temp }}/ui-list.png
+            ${{ runner.temp }}/ui-detail.png
+            ${{ runner.temp }}/ui-popover.png
             ${{ runner.temp }}/voices/diar.json
