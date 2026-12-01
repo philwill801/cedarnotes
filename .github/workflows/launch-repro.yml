@@ -1,0 +1,71 @@
+name: launch-repro
+
+on:
+  push:
+    branches: [launch-repro]
+
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Download the exact release zip
+        run: |
+          curl -sSL -o /tmp/cedarnotes.zip https://github.com/philwill801/cedarnotes/releases/download/v0.4.2/cedarnotes-v0.4.2.zip
+          md5 /tmp/cedarnotes.zip
+          ls -l /tmp/cedarnotes.zip
+
+      - name: Unzip and inspect signature
+        run: |
+          cd /tmp && rm -rf CedarNotes.app && unzip -q cedarnotes.zip
+          ls -la CedarNotes.app/Contents/MacOS/
+          echo "--- codesign verify ---"
+          codesign --verify --deep --strict --verbose=4 CedarNotes.app && echo CODESIGN_OK || echo CODESIGN_VERIFY_FAILED
+          echo "--- codesign info ---"
+          codesign -dv --verbose=4 CedarNotes.app 2>&1 | head -25
+          echo "--- entitlements ---"
+          codesign -d --entitlements - CedarNotes.app 2>&1 | head -10
+
+      - name: Simulate browser quarantine, assess, then approve like Open Anyway
+        run: |
+          cd /tmp
+          xattr -w com.apple.quarantine "0183;692e0000;Safari;" CedarNotes.app
+          echo "--- spctl with quarantine (expect reject) ---"
+          spctl --assess --type execute -vv CedarNotes.app || echo SPCTL_REJECTED_AS_EXPECTED
+          xattr -dr com.apple.quarantine CedarNotes.app
+          echo "--- spctl after quarantine removal ---"
+          spctl --assess --type execute -vv CedarNotes.app || echo SPCTL_STILL_REJECTED
+
+      - name: Launch via open (no args, like Phil) and check alive
+        run: |
+          cd /tmp
+          open CedarNotes.app
+          sleep 8
+          pgrep -fl CedarNotes && echo ALIVE_AFTER_8S || echo NOT_RUNNING_AFTER_8S
+          sleep 7
+          pgrep -fl CedarNotes && echo ALIVE_AFTER_15S || echo DIED_BY_15S
+          ps aux | grep -i cedarnotes | grep -v grep || true
+
+      - name: Direct binary run (captures stderr)
+        if: always()
+        run: |
+          cd /tmp
+          ./CedarNotes.app/Contents/MacOS/CedarNotes > /tmp/direct.log 2>&1 &
+          PID=$!
+          sleep 8
+          if kill -0 $PID 2>/dev/null; then echo DIRECT_ALIVE; kill $PID 2>/dev/null || true; else echo "DIRECT_EXITED code=$?"; fi
+          echo "--- direct.log ---"
+          cat /tmp/direct.log
+
+      - name: System logs and crash reports
+        if: always()
+        run: |
+          echo "--- unified log ---"
+          log show --last 5m --style compact --predicate 'process == "CedarNotes"' 2>/dev/null | tail -80 || echo NO_LOG_MATCH
+          echo "--- crash reports ---"
+          ls -lt ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -6 || echo NO_DIAG_DIR
+          CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/CedarNotes* 2>/dev/null | head -1 || true)
+          if [ -n "$CRASH" ]; then echo "--- $CRASH ---"; head -100 "$CRASH"; else echo NO_CRASH_REPORT; fi
