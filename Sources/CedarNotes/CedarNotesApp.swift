@@ -28,12 +28,29 @@ struct CedarNotesApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("CedarNotes", id: "main") {
-            ContentView()
-                .environmentObject(state)
-                .frame(minWidth: 780, minHeight: 500)
+        mainWindowScene
+    }
+
+    /// The main window. On macOS 15+ it opens at launch; on macOS 14 the
+    /// AppDelegate hosts ContentView itself instead.
+    @SceneBuilder
+    private var mainWindowScene: some Scene {
+        if #available(macOS 15, *) {
+            Window("CedarNotes", id: "main") {
+                ContentView()
+                    .environmentObject(state)
+                    .frame(minWidth: 780, minHeight: 500)
+            }
+            .defaultSize(width: 980, height: 640)
+            .defaultLaunchBehavior(.presented)
+        } else {
+            Window("CedarNotes", id: "main") {
+                ContentView()
+                    .environmentObject(state)
+                    .frame(minWidth: 780, minHeight: 500)
+            }
+            .defaultSize(width: 980, height: 640)
         }
-        .defaultSize(width: 980, height: 640)
     }
 
     private var menuBarSymbol: String {
@@ -46,28 +63,55 @@ struct CedarNotesApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var hostedWindow: NSWindow?
+
+    /// Hosts ContentView in a plain NSWindow: used on macOS 14 (where the
+    /// Window scene does not open at launch) and by the CI --show-window hook.
+    func showHostedWindow() {
+        if let w = hostedWindow, w.isVisible {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "CedarNotes"
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        hostedWindow = window
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag, #unavailable(macOS 15) {
+            showHostedWindow()
+        }
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Menu-bar app: no Dock icon until a window is open.
-        NSApp.setActivationPolicy(.accessory)
+        // Dock icon always visible while running so it's obvious the app is up;
+        // the menu bar icon remains for quick access.
+        NSApp.setActivationPolicy(.regular)
+        // macOS 14 fallback: the Window scene's defaultLaunchBehavior is 15+,
+        // so host ContentView ourselves on older systems.
+        if #unavailable(macOS 15) {
+            showHostedWindow()
+        }
+        // Dock click with no visible window reopens the main window. (macOS 15+
+        // restores the scene window itself; this covers the hosted fallback.)
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
-            // The SwiftUI Window scene stays uncreated until opened, so host the
-            // real ContentView directly for the visual check.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                let hosting = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
-                let window = NSWindow(
-                    contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
-                    styleMask: [.titled, .closable, .resizable],
-                    backing: .buffered,
-                    defer: false
-                )
-                window.title = "CedarNotes"
-                window.contentView = hosting
-                window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                self.showHostedWindow()
                 NSLog("CedarNotes --show-window: hosted ContentView, \(NSApp.windows.count) window(s)")
             }
         }
