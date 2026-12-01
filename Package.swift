@@ -15,8 +15,14 @@ let package = Package(
             cSettings: [
                 .define("SQLITE_HAS_CODEC"),
                 .define("SQLCIPHER_CRYPTO_CC"),
+                .define("SQLITE_EXTRA_INIT", to: "sqlcipher_extra_init"),
+                .define("SQLITE_EXTRA_SHUTDOWN", to: "sqlcipher_extra_shutdown"),
                 .define("SQLITE_ENABLE_FTS5"),
                 .define("SQLITE_TEMP_STORE", to: "2"),
+                // The amalgamation references debug-only struct members and
+                // forward functions inside assert(); NDEBUG (always set by the
+                // official build) compiles those out.
+                .define("NDEBUG"),
                 .headerSearchPath("include"),
             ],
             linkerSettings: [
