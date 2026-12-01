@@ -325,9 +325,22 @@ enum SelfTest {
             let speaker = Process()
             speaker.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             speaker.arguments = ["-v", "Samantha", "Testing one two three. The quick brown fox jumps over the lazy dog."]
-            try? speaker.run()
+            // Keep say off our stdout so a crashed app cannot look alive through the log pipe.
+            speaker.standardOutput = FileHandle.nullDevice
+            speaker.standardError = FileHandle.nullDevice
+            do {
+                try speaker.run()
+            } catch {
+                print("FAIL: could not launch say: \(error.localizedDescription)")
+                fflush(stdout)
+                return
+            }
             speaker.waitUntilExit()
+            print("INFO: speech finished (rc=\(speaker.terminationStatus)), settling")
+            fflush(stdout)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            print("INFO: stopping capture")
+            fflush(stdout)
             await capture.stop()
             print("INFO: capture stopped, measuring \(wavURL.path)")
             fflush(stdout)

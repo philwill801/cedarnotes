@@ -19,12 +19,16 @@ jobs:
           echo '--- say playback test ---'
           say "playback probe" && echo "playback-ok" || echo "playback-failed rc=$?"
           echo '--- capture test (app binary records speech via SystemAudioCapture) ---'
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --capture-test "$RUNNER_TEMP" 2>&1 | tee capture.log
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --capture-test "$RUNNER_TEMP" > capture.log 2>&1
+          rc=$?
+          cat capture.log
+          echo "capture-test exit code: $rc"
           if ! grep -q 'PASS: captured audio contains real signal' capture.log; then
             echo '--- latest crash report (if any) ---'
-            sleep 3
-            latest=$(ls -t "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | grep -i cedar | head -1)
-            if [ -n "$latest" ]; then head -c 6000 "$HOME/Library/Logs/DiagnosticReports/$latest"; else echo '(no crash report found)'; fi
+            sleep 5
+            for d in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+              ls -t "$d" 2>/dev/null | grep -i cedar | head -1 | while read f; do head -c 6000 "$d/$f"; done
+            done
             exit 1
           fi
 

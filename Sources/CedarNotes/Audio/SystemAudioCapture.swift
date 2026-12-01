@@ -87,15 +87,25 @@ final class SystemAudioCapture: NSObject {
 
     private func handle(_ sampleBuffer: CMSampleBuffer) {
         buffersReceived += 1
-        if buffersReceived <= 3 || buffersReceived % 100 == 0 {
+        let trace = buffersReceived <= 3 || buffersReceived % 100 == 0
+        if trace {
             NSLog("CedarNotes: system-audio buffer #%d (%d samples)", buffersReceived, CMSampleBufferGetNumSamples(sampleBuffer))
         }
         // Write original to disk (best effort) for later diarization.
-        if let audioFile, let fileFormat, let raw = converter.convert(sampleBuffer, to: fileFormat) {
+        if trace { NSLog("CedarNotes: buffer #%d convert-for-file begin", buffersReceived) }
+        let raw = audioFile.flatMap { _ in fileFormat.flatMap { converter.convert(sampleBuffer, to: $0) } }
+        if trace { NSLog("CedarNotes: buffer #%d convert-for-file end (%@)", buffersReceived, raw == nil ? "nil" : "ok") }
+        if let audioFile, let raw {
+            if trace { NSLog("CedarNotes: buffer #%d wav write begin", buffersReceived) }
             try? audioFile.write(from: raw)
+            if trace { NSLog("CedarNotes: buffer #%d wav write end", buffersReceived) }
         }
+        if trace { NSLog("CedarNotes: buffer #%d convert-for-speech begin", buffersReceived) }
         if let converted = converter.convert(sampleBuffer) {
+            if trace { NSLog("CedarNotes: buffer #%d convert-for-speech end", buffersReceived) }
             onBuffer(converted)
+        } else if trace {
+            NSLog("CedarNotes: buffer #%d convert-for-speech nil", buffersReceived)
         }
     }
 }
