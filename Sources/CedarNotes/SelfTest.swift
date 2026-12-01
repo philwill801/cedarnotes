@@ -2,6 +2,7 @@ import Foundation
 import Speech
 import AVFoundation
 import ScreenCaptureKit
+import CSQLCipher
 
 /// Headless runtime verification modes, used by CI:
 ///   CedarNotes --selftest <fixturesDir> <workDir>   import -> SQLite -> export + permission probes
@@ -18,6 +19,7 @@ enum SelfTest {
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
+    static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
 
@@ -131,6 +133,18 @@ enum SelfTest {
             && Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
             && Bundle.main.object(forInfoDictionaryKey: "NSScreenCaptureUsageDescription") != nil
         check("permissions: all usage descriptions present in built app", plistOK)
+
+        // Encryption at rest, end to end through the app's real Database: the
+        // file just written by the import above must carry no plaintext.
+        let dbPath = Database.storageDirectory().appendingPathComponent("cedarnotes.sqlite").path
+        if let rawDB = try? Data(contentsOf: URL(fileURLWithPath: dbPath)) {
+            check("encryption: library database has no plaintext SQLite magic",
+                  !rawDB.starts(with: Data("SQLite format 3\0".utf8)))
+            check("encryption: imported fixture text is not visible in the raw database",
+                  rawDB.range(of: Data("Alpine Ventures".utf8)) == nil)
+        } else {
+            check("encryption: library database has no plaintext SQLite magic", false, "database file missing at \(dbPath)")
+        }
 
         if #available(macOS 14.4, *) {
             let box = Box<String>()
@@ -329,6 +343,98 @@ enum SelfTest {
         print("FAIL: strict on-device transcription neither recognized the speech nor surfaced the Dictation prompt (got: \(joined.isEmpty ? "nothing" : joined))")
         fflush(stdout)
         exit(1)
+    }
+
+    // MARK: - --dbkey-test
+
+    /// Encryption-at-rest verification: the SQLCipher codec must encrypt (no
+    /// plaintext magic, no plaintext strings in the file), reject wrong or
+    /// missing keys, accept the right key, and migrate a plaintext database.
+    /// Uses temp files only; never touches the real library.
+    static func runDBKeyTest() -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+        let dir = NSTemporaryDirectory() + "cedarnotes-dbkey-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let secret = "Alpine Ventures secret marker"
+        let keyA = Array(UInt8(1)...UInt8(32))            // 32 bytes, deterministic for the test
+        let keyB = [UInt8](repeating: 0xAB, count: 32)     // wrong key
+
+        func openRaw(_ path: String, key: [UInt8]?) -> OpaquePointer? {
+            var h: OpaquePointer?
+            guard sqlite3_open(path, &h) == SQLITE_OK else { return nil }
+            if let key, sqlite3_key(h, key, Int32(key.count)) != SQLITE_OK {
+                sqlite3_close(h)
+                return nil
+            }
+            return h
+        }
+        func reads(_ h: OpaquePointer?) -> Bool {
+            sqlite3_exec(h, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK
+        }
+
+        // 1. Write through the keyed codec.
+        let encPath = dir + "/enc.sqlite"
+        if let h = openRaw(encPath, key: keyA) {
+            sqlite3_exec(h, "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('\(secret)');", nil, nil, nil)
+            sqlite3_close(h)
+        }
+        let raw = (try? Data(contentsOf: URL(fileURLWithPath: encPath))) ?? Data()
+        check("encryption: keyed write produced a file", raw.count > 0)
+        check("encryption: no plaintext SQLite magic in the file",
+              !raw.starts(with: Data("SQLite format 3\0".utf8)))
+        check("encryption: written string is not visible in raw bytes",
+              raw.range(of: Data(secret.utf8)) == nil)
+
+        // 2. Key checks.
+        let noKey = openRaw(encPath, key: nil)
+        check("encryption: opening without a key cannot read", noKey != nil && !reads(noKey))
+        if let noKey { sqlite3_close(noKey) }
+        let wrongKey = openRaw(encPath, key: keyB)
+        check("encryption: a wrong key cannot read", wrongKey != nil && !reads(wrongKey))
+        if let wrongKey { sqlite3_close(wrongKey) }
+        var gotBack = ""
+        if let rightKey = openRaw(encPath, key: keyA), reads(rightKey) {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(rightKey, "SELECT x FROM t;", -1, &stmt, nil) == SQLITE_OK,
+               sqlite3_step(stmt) == SQLITE_ROW, let cstr = sqlite3_column_text(stmt, 0) {
+                gotBack = String(cString: cstr)
+            }
+            sqlite3_finalize(stmt)
+            sqlite3_close(rightKey)
+        }
+        check("encryption: the right key reads the data back", gotBack == secret, "got '\(gotBack)'")
+
+        // 3. Plaintext migration through the app's own helper.
+        let plainPath = dir + "/plain.sqlite"
+        if let h = openRaw(plainPath, key: nil) {
+            sqlite3_exec(h, "CREATE TABLE m(x TEXT); INSERT INTO m VALUES ('\(secret)');", nil, nil, nil)
+            sqlite3_close(h)
+        }
+        check("migration: helper reports success",
+              Database.migratePlaintextToEncrypted(path: plainPath, key: keyA))
+        let rawAfter = (try? Data(contentsOf: URL(fileURLWithPath: plainPath))) ?? Data()
+        check("migration: file is encrypted afterwards",
+              !rawAfter.starts(with: Data("SQLite format 3\0".utf8)) && rawAfter.range(of: Data(secret.utf8)) == nil)
+        var migrated = ""
+        if let h = openRaw(plainPath, key: keyA), reads(h) {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(h, "SELECT x FROM m;", -1, &stmt, nil) == SQLITE_OK,
+               sqlite3_step(stmt) == SQLITE_ROW, let cstr = sqlite3_column_text(stmt, 0) {
+                migrated = String(cString: cstr)
+            }
+            sqlite3_finalize(stmt)
+            sqlite3_close(h)
+        }
+        check("migration: data survives with the key", migrated == secret, "got '\(migrated)'")
+
+        try? FileManager.default.removeItem(atPath: dir)
+        print(failures == 0 ? "DBKEY-TEST: ALL CHECKS PASSED" : "DBKEY-TEST: \(failures) FAILURES")
+        fflush(stdout)
+        exit(failures == 0 ? 0 : 1)
     }
 
     // MARK: - --calendar-test

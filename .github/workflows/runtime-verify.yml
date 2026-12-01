@@ -206,6 +206,14 @@ jobs:
           echo "calendar-test exit=$rc"
           exit $rc
 
+      - name: Database encryption at rest (SQLCipher codec, keys, plaintext migration)
+        continue-on-error: true
+        run: |
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --dbkey-test || rc=$?
+          echo "dbkey-test exit=$rc"
+          exit $rc
+
       - name: Upload verification artifacts
         if: always()
         uses: actions/upload-artifact@v4

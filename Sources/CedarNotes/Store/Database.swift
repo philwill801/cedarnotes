@@ -1,5 +1,5 @@
 import Foundation
-import SQLite3
+import CSQLCipher
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -39,13 +39,90 @@ final class Database {
         let dir = Database.storageDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("cedarnotes.sqlite").path
-        if sqlite3_open(path, &db) != SQLITE_OK {
+        guard let key = DatabaseKey.loadOrCreate() else {
+            NSLog("CedarNotes: database key unavailable; refusing to open the database unencrypted")
+            db = nil
+            return
+        }
+        let existed = FileManager.default.fileExists(atPath: path)
+        guard Database.openKeyed(path: path, key: key, into: &db) else {
             NSLog("CedarNotes: failed to open database at \(path)")
             db = nil
             return
         }
+        if existed, !Database.readsWithKey(db) {
+            // A pre-encryption plaintext database: export into an encrypted file
+            // and swap. If it reads as neither keyed nor plaintext, refuse.
+            sqlite3_close(db)
+            db = nil
+            guard Database.migratePlaintextToEncrypted(path: path, key: key),
+                  Database.openKeyed(path: path, key: key, into: &db),
+                  Database.readsWithKey(db) else {
+                NSLog("CedarNotes: existing database is not readable (wrong key or corrupt); leaving it untouched")
+                return
+            }
+            NSLog("CedarNotes: migrated plaintext database to encrypted storage")
+        }
         exec("PRAGMA foreign_keys = ON;")
         migrate()
+    }
+
+    /// Open with the encryption key applied. Any later statement verifies it.
+    static func openKeyed(path: String, key: [UInt8], into handle: inout OpaquePointer?) -> Bool {
+        var h: OpaquePointer?
+        guard sqlite3_open(path, &h) == SQLITE_OK, let h else { return false }
+        guard sqlite3_key(h, key, Int32(key.count)) == SQLITE_OK else {
+            sqlite3_close(h)
+            return false
+        }
+        handle = h
+        return true
+    }
+
+    /// True when the key actually unlocks the file (wrong key / plaintext fails).
+    static func readsWithKey(_ handle: OpaquePointer?) -> Bool {
+        sqlite3_exec(handle, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK
+    }
+
+    /// Migrate a pre-encryption plaintext database file to encrypted storage.
+    /// Opens the plaintext file, attaches a fresh encrypted target, exports,
+    /// then swaps files. The plaintext original is replaced only after the
+    /// encrypted copy verifies.
+    static func migratePlaintextToEncrypted(path: String, key: [UInt8]) -> Bool {
+        var src: OpaquePointer?
+        guard sqlite3_open(path, &src) == SQLITE_OK, let src else { return false }
+        // Must be readable with NO key, i.e. genuinely plaintext.
+        guard sqlite3_exec(src, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK else {
+            sqlite3_close(src)
+            return false
+        }
+        let tmpPath = path + ".encrypted"
+        try? FileManager.default.removeItem(atPath: tmpPath)
+        let escapedPath = tmpPath.replacingOccurrences(of: "'", with: "''")
+        let keyLit = DatabaseKey.hexLiteral(key)
+        var ok = sqlite3_exec(src, "ATTACH DATABASE '\(escapedPath)' AS encrypted KEY \(keyLit);", nil, nil, nil) == SQLITE_OK
+        if ok { ok = sqlite3_exec(src, "SELECT sqlcipher_export('encrypted');", nil, nil, nil) == SQLITE_OK }
+        if ok { ok = sqlite3_exec(src, "DETACH DATABASE encrypted;", nil, nil, nil) == SQLITE_OK }
+        sqlite3_close(src)
+        guard ok else {
+            try? FileManager.default.removeItem(atPath: tmpPath)
+            return false
+        }
+        // Verify the encrypted copy with the key before swapping.
+        var verify: OpaquePointer?
+        guard Database.openKeyed(path: tmpPath, key: key, into: &verify), Database.readsWithKey(verify) else {
+            if let verify { sqlite3_close(verify) }
+            try? FileManager.default.removeItem(atPath: tmpPath)
+            return false
+        }
+        sqlite3_close(verify)
+        do {
+            try FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: tmpPath))
+        } catch {
+            try? FileManager.default.removeItem(atPath: tmpPath)
+            return false
+        }
+        return true
     }
 
     static func storageDirectory() -> URL {

@@ -4,29 +4,33 @@ import Security
 /// Generic-password Keychain storage for Google OAuth token sets, one item per
 /// Google account. Only this app can read these items.
 enum KeychainStore {
-    static let service = "com.cedarbench.cedarnotes.google-oauth"
+    static let defaultService = "com.cedarbench.cedarnotes.google-oauth"
 
+    /// When true the item is ThisDeviceOnly (never leaves the Mac). Used for the
+    /// database encryption key.
     @discardableResult
-    static func save(_ value: String, account: String) -> Bool {
+    static func save(_ value: String, account: String, service: String = defaultService, thisDeviceOnly: Bool = false) -> Bool {
         let data = Data(value.utf8)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let attrs: [String: Any] = [kSecValueData as String: data]
+        var attrs: [String: Any] = [kSecValueData as String: data]
+        if thisDeviceOnly {
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
         let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
         if status == errSecSuccess { return true }
         if status != errSecItemNotFound {
             NSLog("CedarNotes: keychain update failed (\(status))")
             return false
         }
-        var add = query
-        add[kSecValueData as String] = data
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        query.merge(attrs) { _, new in new }
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
-    static func load(account: String) -> String? {
+    static func load(account: String, service: String = defaultService) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -41,7 +45,7 @@ enum KeychainStore {
     }
 
     @discardableResult
-    static func delete(account: String) -> Bool {
+    static func delete(account: String, service: String = defaultService) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -51,8 +55,8 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    /// Account labels of every stored token set.
-    static func accounts() -> [String] {
+    /// Account labels of every stored item for a service.
+    static func accounts(service: String = defaultService) -> [String] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
