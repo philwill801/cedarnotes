@@ -39,8 +39,28 @@ final class AppState: ObservableObject {
 
     private init() {
         autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
-        reloadMeetings()
+        statusLine = "Starting…"
         startDetector()
+        // Heavy startup work (Keychain + SQLCipher open) runs off the main
+        // thread so first launch can never hang the UI; the window appears
+        // immediately and the meeting list fills in when the database is ready.
+        LaunchLog.log("AppState init: warming database on a background thread")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = Database.shared
+            LaunchLog.log("Database warmup finished")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reloadMeetings()
+                if self.statusLine == "Starting…" { self.statusLine = "" }
+            }
+        }
+        // If the Keychain stalls the warmup (locked login keychain), say so
+        // instead of showing "Starting…" forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.statusLine == "Starting…" else { return }
+            LaunchLog.log("Database warmup still pending after 15s (keychain locked?)")
+            self.statusLine = "Setup is waiting on your Mac's Keychain. If this stays, restart CedarNotes after unlocking your login keychain."
+        }
     }
 
     func reloadMeetings() {
@@ -387,15 +407,18 @@ final class AppState: ObservableObject {
     private func startDetector() {
         detectorTimer?.invalidate()
         detectorTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.detectorTick() }
+            // CoreAudio/workspace queries can stall; never run them on main.
+            DispatchQueue.global(qos: .utility).async {
+                let detection = MeetingDetector.check()
+                Task { @MainActor in self?.applyDetection(detection) }
+            }
         }
     }
 
-    private func detectorTick() {
+    private func applyDetection(_ detection: MeetingDetector.Detection) {
         guard autoDetect else { return }
         switch recording {
         case .idle:
-            let detection = MeetingDetector.check()
             if detection.active {
                 candidateStreak += 1
                 silenceStreak = 0
@@ -409,7 +432,6 @@ final class AppState: ObservableObject {
             }
         case .recording:
             guard !manualSession else { return }
-            let detection = MeetingDetector.check()
             if detection.active {
                 silenceStreak = 0
             } else {

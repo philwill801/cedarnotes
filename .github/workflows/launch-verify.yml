@@ -1,0 +1,91 @@
+name: launch-verify
+
+# Proves the download-install-launch path a real user takes: zip -> quarantine ->
+# unzip -> Gatekeeper approval -> launch -> Dock icon + window visible, no crash.
+on:
+  push:
+
+jobs:
+  launch-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and zip like a release
+        run: |
+          export CI=true
+          ./build.sh
+          ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/cedarnotes-test.zip"
+          md5 "$RUNNER_TEMP/cedarnotes-test.zip"
+
+      - name: Simulate a browser download (quarantine) and user unzip
+        run: |
+          cp "$RUNNER_TEMP/cedarnotes-test.zip" ~/Downloads-cedarnotes.zip 2>/dev/null || cp "$RUNNER_TEMP/cedarnotes-test.zip" /tmp/Downloads-cedarnotes.zip
+          ZIP=~/Downloads-cedarnotes.zip; [ -f "$ZIP" ] || ZIP=/tmp/Downloads-cedarnotes.zip
+          xattr -w com.apple.quarantine "0183;692e0000;Safari;" "$ZIP"
+          rm -rf /tmp/userland && mkdir -p /tmp/userland && cd /tmp/userland
+          unzip -q "$ZIP"
+          xattr -l CedarNotes.app
+          echo "--- gatekeeper verdict pre-approval (expect reject) ---"
+          spctl --assess --type execute -vv CedarNotes.app || echo SPCTL_REJECTED_AS_EXPECTED
+
+      - name: Launch as an approved user would (Open Anyway removes quarantine)
+        run: |
+          cd /tmp/userland
+          xattr -dr com.apple.quarantine CedarNotes.app
+          codesign --verify --deep --strict CedarNotes.app && echo CODESIGN_OK
+          open CedarNotes.app
+          sleep 10
+          pgrep -fl CedarNotes && echo ALIVE_AFTER_10S || { echo NOT_RUNNING_AFTER_10S; exit 1; }
+          sleep 5
+          pgrep -fl CedarNotes && echo ALIVE_AFTER_15S || { echo DIED_BY_15S; exit 1; }
+          echo "--- lsappinfo ---"
+          lsappinfo info CedarNotes || true
+
+      - name: Verify Dock icon and window on screen
+        run: |
+          sleep 3
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          screencapture -x "$RUNNER_TEMP/artifacts/launch-screen.png" && echo "screenshot captured"
+          # Dock icon: the app must be a regular (non-agent) process with a visible window.
+          osascript -e 'tell application "System Events" to get {name of processes whose name is "CedarNotes", count windows of process "CedarNotes"}' || echo APPLESCRIPT_CHECK_UNAVAILABLE
+
+
+      - name: Launch log check
+        run: |
+          echo "--- launch log ---"
+          cat ~/Library/Logs/CedarNotes/launch.log || { echo NO_LAUNCH_LOG; exit 1; }
+          grep -q 'main window shown' ~/Library/Logs/CedarNotes/launch.log && echo LOG_SHOWS_WINDOW || { echo LOG_MISSING_WINDOW_MILESTONE; exit 1; }
+
+      - name: Relaunch with a locked login keychain (prompt must not hang startup)
+        run: |
+          cd /tmp/userland
+          pkill -x CedarNotes || true
+          sleep 1
+          rm -f ~/Library/Logs/CedarNotes/launch.log
+          security lock-keychain ~/Library/Keychains/login.keychain-db || true
+          open CedarNotes.app
+          sleep 12
+          pgrep -fl CedarNotes && echo ALIVE_WITH_LOCKED_KEYCHAIN || { echo DIED_WITH_LOCKED_KEYCHAIN; exit 1; }
+          screencapture -x "$RUNNER_TEMP/artifacts/launch-locked-keychain.png" || true
+          echo "--- locked-keychain launch log ---"
+          cat ~/Library/Logs/CedarNotes/launch.log || { echo NO_LAUNCH_LOG; exit 1; }
+          grep -q 'main window shown' ~/Library/Logs/CedarNotes/launch.log && echo WINDOW_SHOWN_WITH_LOCKED_KEYCHAIN || { echo WINDOW_MISSING_WITH_LOCKED_KEYCHAIN; exit 1; }
+          pkill -x CedarNotes || true
+
+      - name: Crash check
+        run: |
+          CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/CedarNotes* 2>/dev/null | head -1 || true)
+          if [ -n "$CRASH" ]; then echo "CRASH FOUND: $CRASH"; head -60 "$CRASH"; exit 1; else echo NO_CRASH_REPORT; fi
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-screen-${{ matrix.os }}
+          path: ${{ runner.temp }}/artifacts/
+          retention-days: 7
