@@ -14,7 +14,7 @@ jobs:
     steps:
       - name: Download the exact release zip
         run: |
-          curl -sSL -o /tmp/cedarnotes.zip https://github.com/philwill801/cedarnotes/releases/download/v0.4.2/cedarnotes-v0.4.2.zip
+          curl -sSL -o /tmp/cedarnotes.zip https://github.com/philwill801/cedarnotes/releases/download/v0.4.3/cedarnotes-v0.4.3.zip
           md5 /tmp/cedarnotes.zip
           ls -l /tmp/cedarnotes.zip
 
