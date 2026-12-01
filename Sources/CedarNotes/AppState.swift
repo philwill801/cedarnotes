@@ -180,6 +180,9 @@ final class AppState: ObservableObject {
             youT?.stop()
             othersT?.stop()
             Database.shared.endMeeting(id: meetingId)
+            // Seal the recording before anything else touches it.
+            let wavURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            AudioVault.encrypt(at: wavURL)
             reloadMeetings()
             statusLine = ""
             await postProcess(meetingId: meetingId)
@@ -194,14 +197,19 @@ final class AppState: ObservableObject {
             reloadMeetings()
         }
 
-        // Speaker split (only if the one-time diarization setup was run).
+        // Speaker split (only if the one-time diarization setup was run). The
+        // recording is encrypted at rest: the splitter gets a temp plaintext
+        // copy that is removed right after.
         if SpeakerSplitter.isReady() {
             let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-            do {
-                _ = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: audioURL)
-                reloadMeetings()
-            } catch {
-                NSLog("CedarNotes: speaker split failed: \(error.localizedDescription)")
+            if let plainURL = AudioVault.plaintextURL(for: audioURL) {
+                defer { AudioVault.removeTemp(plainURL) }
+                do {
+                    _ = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: plainURL)
+                    reloadMeetings()
+                } catch {
+                    NSLog("CedarNotes: speaker split failed: \(error.localizedDescription)")
+                }
             }
         }
 
@@ -243,7 +251,10 @@ final class AppState: ObservableObject {
                 reloadMeetings()
             }
             let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-            _ = try? await SpeakerSplitter.split(meetingId: meetingId, audioURL: audioURL)
+            if let plainURL = AudioVault.plaintextURL(for: audioURL) {
+                defer { AudioVault.removeTemp(plainURL) }
+                _ = try? await SpeakerSplitter.split(meetingId: meetingId, audioURL: plainURL)
+            }
         }
     }
 
@@ -257,7 +268,7 @@ final class AppState: ObservableObject {
     func delete(meetingId: Int64) {
         Database.shared.deleteMeeting(id: meetingId)
         let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-        try? FileManager.default.removeItem(at: audioURL)
+        AudioVault.deleteAudio(for: audioURL)
         reloadMeetings()
     }
 

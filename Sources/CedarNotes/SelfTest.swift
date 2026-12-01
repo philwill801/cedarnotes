@@ -431,6 +431,32 @@ enum SelfTest {
         }
         check("migration: data survives with the key", migrated == secret, "got '\(migrated)'")
 
+        // 4. Audio at rest through the app's own vault (the same functions
+        // AppState calls when a recording stops and when the splitter reads).
+        let wavPath = dir + "/meeting-999.wav"
+        let wav = Data("RIFF".utf8) + Data(repeating: 0x55, count: 8192)
+        try? wav.write(to: URL(fileURLWithPath: wavPath))
+        check("audio: encrypt seals and removes the plaintext WAV",
+              AudioVault.encrypt(at: URL(fileURLWithPath: wavPath))
+                && !FileManager.default.fileExists(atPath: wavPath)
+                && FileManager.default.fileExists(atPath: wavPath + ".enc"))
+        let rawEnc = (try? Data(contentsOf: URL(fileURLWithPath: wavPath + ".enc"))) ?? Data()
+        check("audio: encrypted file carries no RIFF magic",
+              rawEnc.range(of: Data("RIFF".utf8)) == nil)
+        var roundTrip = false
+        var tempRemoved = false
+        if let plain = AudioVault.plaintextURL(for: URL(fileURLWithPath: wavPath)) {
+            roundTrip = (try? Data(contentsOf: plain)) == wav
+            AudioVault.removeTemp(plain)
+            tempRemoved = !FileManager.default.fileExists(atPath: plain.path)
+        }
+        check("audio: decrypt round-trips the original bytes", roundTrip)
+        check("audio: temp plaintext copy is removed after use", tempRemoved)
+        AudioVault.deleteAudio(for: URL(fileURLWithPath: wavPath))
+        check("audio: delete removes both forms",
+              !FileManager.default.fileExists(atPath: wavPath)
+                && !FileManager.default.fileExists(atPath: wavPath + ".enc"))
+
         try? FileManager.default.removeItem(atPath: dir)
         print(failures == 0 ? "DBKEY-TEST: ALL CHECKS PASSED" : "DBKEY-TEST: \(failures) FAILURES")
         fflush(stdout)
