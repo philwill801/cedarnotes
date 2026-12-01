@@ -14,6 +14,8 @@ jobs:
         run: bash build.sh
 
       - name: Consent-prompt interaction probe (can tests approve TCC prompts?)
+        id: consent
+        continue-on-error: true
         continue-on-error: true
         run: |
           echo '--- can AppleScript drive the UI? (needs assistive access) ---'
@@ -23,6 +25,8 @@ jobs:
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "SELECT service, client, auth_value FROM access WHERE service LIKE '%Speech%' OR service LIKE '%Microphone%' OR service LIKE '%ScreenCapture%';" 2>&1 | head -12 || echo 'tcc.db read blocked'
 
       - name: Audio capture through the app's own capture path (must record real signal)
+        id: capture
+        continue-on-error: true
         run: |
           system_profiler SPAudioDataType || true
           echo '--- say playback test ---'
@@ -42,9 +46,13 @@ jobs:
           fi
 
       - name: Diarization setup, exactly what Phil runs
+        id: diarsetup
+        continue-on-error: true
         run: bash Resources/setup-diarization.sh
 
       - name: Two-speaker call from the Mac's own voices
+        id: twospeaker
+        continue-on-error: true
         run: |
           T="$RUNNER_TEMP/voices"; mkdir -p "$T"
           V1=""; V2=""
@@ -69,14 +77,20 @@ jobs:
           python3 tests/check_diarization.py "$T/diar.json"
 
       - name: In-app self-test (import -> SQLite -> export through the real app binary)
+        id: selftest
+        continue-on-error: true
         run: |
           set -o pipefail
           ./CedarNotes.app/Contents/MacOS/CedarNotes --selftest tests/ImporterTests/fixtures --selftest-work "$RUNNER_TEMP/selftest" 2>&1 | tee selftest.log
 
       - name: Speaker assignment (diarization -> transcript relabeling in the app)
+        id: relabel
+        continue-on-error: true
         run: ./CedarNotes.app/Contents/MacOS/CedarNotes --split-test "$RUNNER_TEMP/voices/call.wav"
 
       - name: Populated UI screenshots (list, detail, menu popover)
+        id: ui
+        continue-on-error: true
         continue-on-error: true
         run: |
           ./CedarNotes.app/Contents/MacOS/CedarNotes --uitest tests/ImporterTests/fixtures > "$RUNNER_TEMP/uitest.log" 2>&1 &
@@ -91,6 +105,8 @@ jobs:
           kill $APP_PID 2>/dev/null || true
 
       - name: Best-effort Dictation enable attempt (diagnostic only)
+        id: dictation
+        continue-on-error: true
         continue-on-error: true
         run: |
           # The runner ships with Siri/Dictation disabled, which blocks on-device
@@ -106,6 +122,8 @@ jobs:
           echo 'Dictation-enable attempt done; the transcription step verdict shows whether it worked'
 
       - name: Speech transcription of controlled speech (strict on-device; prompt path verified when unavailable)
+        id: speech
+        continue-on-error: true
         continue-on-error: true
         run: |
           cat > /tmp/click_allow.scpt <<'AS'
@@ -184,6 +202,8 @@ jobs:
           exit $rc
 
       - name: Install Ollama (free local summary engine)
+        id: ollama
+        continue-on-error: true
         run: |
           brew install ollama
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
@@ -191,6 +211,8 @@ jobs:
           ollama pull llama3.2:3b
 
       - name: Summary generation through the app's Summarizer
+        id: summary
+        continue-on-error: true
         continue-on-error: true
         run: |
           rc=0
@@ -199,6 +221,8 @@ jobs:
           exit $rc
 
       - name: Calendar service (PKCE, OAuth URL, loopback parse, Keychain, event parsing)
+        id: calendar
+        continue-on-error: true
         continue-on-error: true
         run: |
           rc=0
@@ -207,12 +231,38 @@ jobs:
           exit $rc
 
       - name: Database encryption at rest (SQLCipher codec, keys, plaintext migration)
+        id: dbkey
+        continue-on-error: true
         continue-on-error: true
         run: |
           rc=0
           ./CedarNotes.app/Contents/MacOS/CedarNotes --dbkey-test || rc=$?
           echo "dbkey-test exit=$rc"
           exit $rc
+
+      - name: Verification matrix result (runs every step, fails here on any red)
+        if: always()
+        run: |
+          failed=""
+          check() { if [ "$2" != "success" ]; then failed="$failed $1=$2"; fi; }
+          check consent "${{ steps.consent.outcome }}"
+          check capture "${{ steps.capture.outcome }}"
+          check diarsetup "${{ steps.diarsetup.outcome }}"
+          check twospeaker "${{ steps.twospeaker.outcome }}"
+          check selftest "${{ steps.selftest.outcome }}"
+          check relabel "${{ steps.relabel.outcome }}"
+          check ui "${{ steps.ui.outcome }}"
+          check dictation "${{ steps.dictation.outcome }}"
+          check speech "${{ steps.speech.outcome }}"
+          check ollama "${{ steps.ollama.outcome }}"
+          check summary "${{ steps.summary.outcome }}"
+          check calendar "${{ steps.calendar.outcome }}"
+          check dbkey "${{ steps.dbkey.outcome }}"
+          if [ -n "$failed" ]; then
+            echo "::error::FAILED STEPS:$failed"
+            exit 1
+          fi
+          echo "ALL VERIFICATION STEPS PASSED"
 
       - name: Upload verification artifacts
         if: always()
