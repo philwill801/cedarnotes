@@ -255,6 +255,10 @@ enum SelfTest {
         let collector = Collector()
         print("INFO: on-device recognition supported = \(ChannelTranscriber.onDeviceSupported)")
         let transcriber = ChannelTranscriber(channel: .others)
+        if ProcessInfo.processInfo.environment["CEDARNOTES_FORCE_SERVER_SPEECH"] == "1" {
+            transcriber.forceServerRecognition = true
+            print("INFO: SERVER-MODE diagnostic run (requiresOnDeviceRecognition skipped)")
+        }
         transcriber.onFinal = { text, t in collector.finals.append((text, t)) }
         transcriber.onPartial = { _ in collector.partials += 1 }
         transcriber.onError = { msg in

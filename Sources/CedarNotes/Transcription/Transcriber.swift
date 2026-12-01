@@ -22,6 +22,9 @@ final class ChannelTranscriber {
     var onPartial: (String) -> Void = { _ in }
     /// Diagnostic hook: recognition task errors, reported before the auto-restart.
     var onError: (String) -> Void = { _ in }
+    /// Test-only: skip the on-device requirement (server recognition diagnostic).
+    var forceServerRecognition = false
+    private var callbackCount = 0
 
     static var onDeviceSupported: Bool {
         SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition ?? false
@@ -50,7 +53,7 @@ final class ChannelTranscriber {
         self.recognizer = recognizer
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
+        if !forceServerRecognition, recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
         if #available(macOS 13, *) {
@@ -59,6 +62,13 @@ final class ChannelTranscriber {
         self.request = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self, !self.stopped else { return }
+            self.callbackCount += 1
+            if self.callbackCount <= 3 {
+                NSLog("CedarNotes: recognition callback #%d (result %@, error %@)",
+                      self.callbackCount,
+                      result == nil ? "nil" : "present",
+                      error == nil ? "nil" : "present")
+            }
             if let result {
                 let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }

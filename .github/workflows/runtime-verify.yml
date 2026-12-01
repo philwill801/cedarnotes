@@ -162,6 +162,11 @@ jobs:
           wait $APP_PID || rc=$?
           cat transcribe.log
           echo "transcribe-test exit=$rc"
+          if ! grep -q 'PASS: on-device transcription' transcribe.log; then
+            echo '--- on-device produced no verdict; SERVER-MODE diagnostic (env override, test-only) ---'
+            CEDARNOTES_FORCE_SERVER_SPEECH=1 ./CedarNotes.app/Contents/MacOS/CedarNotes --transcribe-test "$RUNNER_TEMP/voices/b1.wav" > transcribe-server.log 2>&1 || true
+            cat transcribe-server.log
+          fi
 
       - name: Install Ollama (free local summary engine)
         run: |
