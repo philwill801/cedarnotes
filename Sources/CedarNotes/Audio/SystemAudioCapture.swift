@@ -15,6 +15,9 @@ final class SystemAudioCapture: NSObject {
     /// Called on an internal queue with 16 kHz mono buffers.
     var onBuffer: (AVAudioPCMBuffer) -> Void = { _ in }
 
+    /// Diagnostics: how many audio buffers actually arrived.
+    private(set) var buffersReceived = 0
+
     init(converter: PCMConverter) {
         self.converter = converter
         super.init()
@@ -73,14 +76,20 @@ final class SystemAudioCapture: NSObject {
     }
 
     func stop() async {
+        NSLog("CedarNotes: system-audio stop begin (%d buffers)", buffersReceived)
         if let stream {
             try? await stream.stopCapture()
         }
         stream = nil
         audioFile = nil
+        NSLog("CedarNotes: system-audio stop end")
     }
 
     private func handle(_ sampleBuffer: CMSampleBuffer) {
+        buffersReceived += 1
+        if buffersReceived <= 3 || buffersReceived % 100 == 0 {
+            NSLog("CedarNotes: system-audio buffer #%d (%d samples)", buffersReceived, CMSampleBufferGetNumSamples(sampleBuffer))
+        }
         // Write original to disk (best effort) for later diarization.
         if let audioFile, let fileFormat, let raw = converter.convert(sampleBuffer, to: fileFormat) {
             try? audioFile.write(from: raw)

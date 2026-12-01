@@ -22,6 +22,7 @@ jobs:
           ./CedarNotes.app/Contents/MacOS/CedarNotes --capture-test "$RUNNER_TEMP" 2>&1 | tee capture.log
           if ! grep -q 'PASS: captured audio contains real signal' capture.log; then
             echo '--- latest crash report (if any) ---'
+            sleep 3
             latest=$(ls -t "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | grep -i cedar | head -1)
             if [ -n "$latest" ]; then head -c 6000 "$HOME/Library/Logs/DiagnosticReports/$latest"; else echo '(no crash report found)'; fi
             exit 1
