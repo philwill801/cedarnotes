@@ -108,7 +108,16 @@ enum OfflineTranscriber {
         box.task?.cancel()
         if let failed = box.failed { return .unavailable(failed) }
 
-        let pieces = chunk(box.finals.flatMap { $0.segments })
+        // Evidence for CI and diagnostics: do the recognizer's word
+        // timestamps track audio position on this machine? (The Intel macOS 15
+        // CI VM stamps by processing time: the same 11s wav reported finals at
+        // 11.1s one run and 3.4s the next, so rows all land at ~0 there.)
+        let allWords = box.finals.flatMap { $0.segments }
+        if let maxWord = allWords.map({ $0.timestamp + $0.duration }).max() {
+            let audioSeconds = Double(audio.frameLength) / audio.format.sampleRate
+            NSLog("CedarNotes: classic retranscribe: %d words, timestamps span 0..%.1fs over %.1fs of audio", allWords.count, maxWord, audioSeconds)
+        }
+        let pieces = chunk(allWords)
         for piece in pieces {
             Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: piece.text)
         }
