@@ -28,6 +28,8 @@ protocol LiveChannelTranscribing: AnyObject {
     func stop()
 }
 
+#if compiler(>=6.2)
+
 /// AVAudioConverter wrapper that normalizes any capture buffer to the format
 /// SpeechAnalyzer asked for. Conversion is serialized by the lock; the capture
 /// tap thread is the usual caller.
@@ -289,3 +291,27 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
         }
     }
 }
+
+#else
+// Pre-Xcode-26 toolchains (the macOS 15 CI runners) do not have the
+// SpeechAnalyzer SDK types at all: compile a stub that simply reports the
+// engine unavailable so every caller falls back to the classic recognizer.
+// Shipping builds come from build.yml on a macos-26 runner (Xcode 26), which
+// compiles the real engine above; runtime use is additionally gated by
+// @available(macOS 26) and isEngineAvailable.
+final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
+    typealias Channel = ChannelTranscriber.Channel
+    let channel: Channel
+    var onFinal: (String, TimeInterval) -> Void = { _, _ in }
+    var onPartial: (String) -> Void = { _ in }
+    var onError: (String) -> Void = { _ in }
+    var onFatalError: (String) -> Void = { _ in }
+    var onStatus: (String) -> Void = { _ in }
+    static var isEngineAvailable: Bool { false }
+    init(channel: Channel) { self.channel = channel }
+    func start(meetingStart: Date) {}
+    func append(_ buffer: AVAudioPCMBuffer) {}
+    func endAudio() {}
+    func stop() {}
+}
+#endif

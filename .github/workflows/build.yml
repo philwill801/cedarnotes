@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel  # supported standard Intel runner (macos-13 is retired); CI build is universal arm64+x86_64
+    runs-on: macos-26  # Xcode 26 SDK: SpeechAnalyzer engine needs it; build stays universal arm64+x86_64 (ship packaging thins to arm64)
     steps:
       - uses: actions/checkout@v4
 

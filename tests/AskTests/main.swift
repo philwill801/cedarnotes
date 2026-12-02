@@ -17,7 +17,7 @@ let entries = [
     AskTranscript.Entry(channel: "Others", t: 5, text: "second"),
 ]
 let built = AskTranscript.build(entries: entries)
-check("build keeps speaker labels and order", built == "[0:00] You: first\n[5:00] Others: second")
+check("build keeps speaker labels and order", built == "[0:00] You: first\n[0:05] Others: second")
 
 // build: blank entries dropped
 check("build drops blank entries",

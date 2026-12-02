@@ -71,6 +71,7 @@ enum OfflineTranscriber {
         }
     }
 
+#if compiler(>=6.2)
     /// SpeechAnalyzer file transcription (macOS 26+): one timestamped row per
     /// finalized utterance, entirely on-device, no Dictation setting involved.
     /// Returns nil only when the engine cannot run on this Mac at all.
@@ -124,6 +125,13 @@ enum OfflineTranscriber {
             return .unavailable("The on-device speech model could not be prepared: \(error.localizedDescription)")
         }
     }
+#else
+    @available(macOS 26.0, *)
+    static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL) async -> Outcome? {
+        // Pre-Xcode-26 toolchain: no SpeechAnalyzer SDK types; engine absent.
+        nil
+    }
+#endif
 
     /// Group raw word segments into utterance rows: a new row on a pause over
     /// 1.2s or once a row passes ~400 characters. Rows carry the timestamp of
