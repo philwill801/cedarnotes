@@ -36,7 +36,16 @@ enum OfflineTranscriber {
             return .unavailable("Speech recognition is unavailable on this Mac right now.")
         }
 
-        let request = SFSpeechURLRecognitionRequest(url: audioURL)
+        // Buffer-feed the file through the same request type the live path
+        // uses: SFSpeechURLRecognitionRequest with requiresOnDeviceRecognition
+        // can hang forever with no callback (observed on the macOS 15 CI runner,
+        // 2026-12-02), while the buffer path is what the live pipeline proves
+        // every run. The wav reader is the app's own (SelfTest.readWAVMonoFloat);
+        // AVAudioFile.read throws on some afconvert-written WAVEs.
+        guard let audio = SelfTest.readWAVMonoFloat(audioURL.path) else {
+            return .unavailable("Could not read the saved audio file.")
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = false
         // Strict on-device by design (Phil's decision): never Apple servers.
         request.requiresOnDeviceRecognition = true
@@ -44,31 +53,68 @@ enum OfflineTranscriber {
 
         final class Box: @unchecked Sendable {
             var task: SFSpeechRecognitionTask?
-            var resumed = false
+            var finals: [SFTranscription] = []
+            var failed: String?
         }
         let box = Box()
-
-        return await withCheckedContinuation { cont in
-            box.task = recognizer.recognitionTask(with: request) { result, error in
-                if box.resumed { return }
-                if let error {
-                    box.resumed = true
-                    box.task = nil
-                    cont.resume(returning: .unavailable("Transcription failed: \(error.localizedDescription)"))
-                    return
+        box.task = recognizer.recognitionTask(with: request) { result, error in
+            if let error {
+                let ns = error as NSError
+                if ns.domain == "kLSRErrorDomain" && ns.code == 201 {
+                    box.failed = "On-device transcription needs Dictation. Turn it on in System Settings > General > Keyboard > Dictation, then transcribe again."
+                } else {
+                    box.failed = "Transcription failed: \(error.localizedDescription)"
                 }
-                guard let result, result.isFinal else { return }
-                box.resumed = true
-                box.task = nil
-                let pieces = chunk(result.bestTranscription.segments)
-                for piece in pieces {
-                    Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: piece.text)
-                }
-                cont.resume(returning: pieces.isEmpty
-                    ? .unavailable("Nothing was transcribed from the audio.")
-                    : .segmentsAdded(pieces.count))
+                return
+            }
+            if let result, result.isFinal {
+                box.finals.append(result.bestTranscription)
             }
         }
+
+        // Feed in 1-second chunks at ~50x realtime so recognition keeps up.
+        let format = audio.format
+        let total = Int(audio.frameLength)
+        var pos = 0
+        while pos < total, box.failed == nil {
+            let n = min(16000, total - pos)
+            if let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) {
+                piece.frameLength = AVAudioFrameCount(n)
+                memcpy(piece.floatChannelData![0], audio.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
+                request.append(piece)
+            }
+            pos += n
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        request.endAudio()
+
+        // Buffer requests have no end-of-stream signal: settle when the finals
+        // stop growing for 3s, fail fast on error, backstop at 600s.
+        var lastCount = -1
+        var stableRounds = 0
+        var waited = 0
+        while waited < 600 {
+            if box.failed != nil { break }
+            if box.finals.count == lastCount, lastCount > 0 {
+                stableRounds += 1
+                if stableRounds >= 3 { break }
+            } else {
+                stableRounds = 0
+            }
+            lastCount = box.finals.count
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            waited += 1
+        }
+        box.task?.cancel()
+        if let failed = box.failed { return .unavailable(failed) }
+
+        let pieces = chunk(box.finals.flatMap { $0.segments })
+        for piece in pieces {
+            Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: piece.text)
+        }
+        return pieces.isEmpty
+            ? .unavailable("Nothing was transcribed from the audio.")
+            : .segmentsAdded(pieces.count)
     }
 
 #if compiler(>=6.2)
