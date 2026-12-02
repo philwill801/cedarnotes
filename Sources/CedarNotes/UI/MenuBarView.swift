@@ -14,9 +14,16 @@ struct MenuBarView: View {
             recordButton
                 .padding(.bottom, 10)
 
-            if case let .recording(_, startedAt, appName) = state.recording {
-                liveCard(startedAt: startedAt, appName: appName)
-                    .padding(.bottom, 10)
+            if case let .recording(meetingId, startedAt, appName) = state.recording {
+                Button {
+                    openLiveMeeting(meetingId)
+                } label: {
+                    liveCard(startedAt: startedAt, appName: appName)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 10)
+                .help("Open the live transcript")
             } else if !state.statusLine.isEmpty {
                 Text(state.statusLine)
                     .font(.caption)
@@ -34,6 +41,7 @@ struct MenuBarView: View {
                     .padding(.bottom, 5)
                 ForEach(state.meetings.prefix(3)) { meeting in
                     Button {
+                        state.selectedMeetingId = meeting.id
                         openMainWindow()
                     } label: {
                         HStack(spacing: 9) {
@@ -96,8 +104,14 @@ struct MenuBarView: View {
                 StatusPill(text: "Ready", color: CedarTheme.accent)
             case .starting:
                 StatusPill(text: "Starting", color: .orange, pulsing: true)
-            case .recording:
-                StatusPill(text: "Recording", color: .red, pulsing: true)
+            case .recording(let meetingId, _, _):
+                Button {
+                    openLiveMeeting(meetingId)
+                } label: {
+                    StatusPill(text: "Recording", color: .red, pulsing: true)
+                }
+                .buttonStyle(.plain)
+                .help("Open the live transcript")
             }
         }
     }
@@ -229,5 +243,10 @@ struct MenuBarView: View {
 
     private func openMainWindow() {
         (NSApp.delegate as? AppDelegate)?.showHostedWindow()
+    }
+
+    private func openLiveMeeting(_ meetingId: Int64) {
+        state.selectedMeetingId = meetingId
+        openMainWindow()
     }
 }

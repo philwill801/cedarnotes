@@ -17,6 +17,7 @@ enum SelfTest {
     static var splitTestInvoked: Bool { CommandLine.arguments.contains("--split-test") }
     static var transcribeTestInvoked: Bool { CommandLine.arguments.contains("--transcribe-test") }
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
+    static var askTestInvoked: Bool { CommandLine.arguments.contains("--ask-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
@@ -786,6 +787,51 @@ enum SelfTest {
             exit(2)
         case nil:
             print("BLOCKED: summarize returned nothing")
+            fflush(stdout)
+            exit(2)
+        }
+    }
+
+    static func runAskTest() -> Never {
+        let entries = [
+            AskTranscript.Entry(channel: "Phil", t: 0, text: "Morning. Goal today is locking the Q1 launch plan."),
+            AskTranscript.Entry(channel: "Justin", t: 12, text: "The pricing page is the only open item. I reviewed the numbers yesterday."),
+            AskTranscript.Entry(channel: "Phil", t: 25, text: "I am comfortable with the mid tier as long as support is included."),
+            AskTranscript.Entry(channel: "Justin", t: 31, text: "Agreed. Decision: we launch with the mid tier, support bundled."),
+        ]
+        let transcript = AskTranscript.build(entries: entries)
+        print("INFO: ask transcript begin")
+        print(transcript)
+        print("INFO: ask transcript end")
+        final class Outcome: @unchecked Sendable { var outcome: AskOutcome? }
+        let box = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        Task {
+            box.outcome = await AskEngine.answer(question: "What did they decide to launch, and with what included?", transcript: transcript)
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 700) == .timedOut {
+            print("BLOCKED: ask engine timed out after 700s")
+            exit(2)
+        }
+        switch box.outcome {
+        case .text(let text, let engine)?:
+            print("INFO: ask answer (\(engine)) begin")
+            print(text)
+            print("INFO: ask answer end")
+            let lower = text.lowercased()
+            let ok = lower.contains("mid tier") || lower.contains("support")
+            print(ok
+                ? "PASS: on-device ask engine answered from the transcript (\(engine))"
+                : "FAIL: answer did not reflect the transcript")
+            fflush(stdout)
+            exit(ok ? 0 : 1)
+        case .unavailable(let reason)?:
+            print("BLOCKED: no local ask engine available: \(reason)")
+            fflush(stdout)
+            exit(2)
+        case nil:
+            print("BLOCKED: ask engine returned nothing")
             fflush(stdout)
             exit(2)
         }

@@ -14,6 +14,7 @@ struct CedarNotesApp: App {
         if SelfTest.splitTestInvoked { SelfTest.runSplitTest() }
         if SelfTest.transcribeTestInvoked { SelfTest.runTranscribeTest() }
         if SelfTest.summarizeTestInvoked { SelfTest.runSummarizeTest() }
+        if SelfTest.askTestInvoked { SelfTest.runAskTest() }
         if SelfTest.captureTestInvoked { SelfTest.runCaptureTest() }
         if SelfTest.calendarTestInvoked { SelfTest.runCalendarTest() }
         if SelfTest.dbkeyTestInvoked { SelfTest.runDBKeyTest() }

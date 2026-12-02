@@ -8,6 +8,11 @@ swiftc -O -o /tmp/cedarnotes-importer-tests Sources/CedarNotes/Import/NotesImpor
 echo "==> Running importer tests"
 /tmp/cedarnotes-importer-tests tests/ImporterTests/fixtures
 
+echo "==> Compiling ask-transcript tests"
+swiftc -O -o /tmp/cedarnotes-ask-tests Sources/CedarNotes/Summarize/AskTranscript.swift tests/AskTests/main.swift
+echo "==> Running ask-transcript tests"
+/tmp/cedarnotes-ask-tests
+
 echo "==> Compiling exporter + tests"
 swiftc -O -o /tmp/cedarnotes-exporter-tests Sources/CedarNotes/Import/NotesExporter.swift tests/ExporterTests/main.swift
 echo "==> Running exporter tests"

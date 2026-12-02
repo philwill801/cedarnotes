@@ -3,7 +3,9 @@ import AppKit
 
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
-    @State private var selection: Meeting.ID?
+    private var selection: Binding<Meeting.ID?> {
+        Binding(get: { state.selectedMeetingId }, set: { state.selectedMeetingId = $0 })
+    }
     @State private var query: String = ""
     @State private var hits: [SearchHit] = []
     @State private var searching = false
@@ -69,7 +71,7 @@ struct ContentView: View {
 
             Divider()
 
-            List(selection: $selection) {
+            List(selection: selection) {
                 if !hits.isEmpty {
                     Section("Results for \"\(query)\"") {
                         ForEach(hits) { hit in
@@ -202,7 +204,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if let id = selection, let meeting = state.meetings.first(where: { $0.id == id }) {
+        if let id = selection.wrappedValue, let meeting = state.meetings.first(where: { $0.id == id }) {
             MeetingDetailView(meeting: meeting)
                 .id(meeting.id)
         } else if case let .recording(meetingId, _, _) = state.recording,

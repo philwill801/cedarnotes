@@ -217,6 +217,15 @@ jobs:
           echo "summarize-test exit=$rc"
           exit $rc
 
+      - name: Mid-call ask through the app's AskEngine
+        id: ask
+        continue-on-error: true
+        run: |
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --ask-test || rc=$?
+          echo "ask-test exit=$rc"
+          exit $rc
+
       - name: Calendar service (PKCE, OAuth URL, loopback parse, Keychain, event parsing)
         id: calendar
         continue-on-error: true
@@ -251,6 +260,7 @@ jobs:
           check speech "${{ steps.speech.outcome }}"
           check ollama "${{ steps.ollama.outcome }}"
           check summary "${{ steps.summary.outcome }}"
+          check ask "${{ steps.ask.outcome }}"
           check calendar "${{ steps.calendar.outcome }}"
           check dbkey "${{ steps.dbkey.outcome }}"
           if [ -n "$failed" ]; then

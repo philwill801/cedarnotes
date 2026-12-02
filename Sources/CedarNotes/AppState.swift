@@ -2,6 +2,15 @@ import Foundation
 import SwiftUI
 import AppKit
 
+/// One mid-call question and its on-device answer, shown in the meeting view.
+struct MeetingQA: Identifiable {
+    let id = UUID()
+    let question: String
+    var answer: String
+    var engine: String?
+    var pending: Bool
+}
+
 /// Central orchestrator: capture, transcription, detection, summaries, speaker splitting.
 @MainActor
 final class AppState: ObservableObject {
@@ -25,6 +34,10 @@ final class AppState: ObservableObject {
 
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
     @Published var calendarStatus: String = ""
+    /// Window selection lives here so the menu bar and record-start can drive it.
+    @Published var selectedMeetingId: Int64?
+    /// Mid-call Q&A, per meeting id (in memory this version).
+    @Published private(set) var qas: [Int64: [MeetingQA]] = [:]
 
     private let converter = PCMConverter()
     private var systemAudio: SystemAudioCapture?
@@ -65,6 +78,49 @@ final class AppState: ObservableObject {
 
     func reloadMeetings() {
         meetings = Database.shared.meetings()
+    }
+
+    // MARK: - Mid-call Ask
+
+    /// Answer a question from the transcript so far, on-device (Apple Intelligence
+    /// or Ollama). Works both during and after the meeting.
+    func ask(meetingId: Int64, question: String) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        var list = qas[meetingId] ?? []
+        list.append(MeetingQA(question: q, answer: "", engine: nil, pending: true))
+        qas[meetingId] = list
+        let transcript = transcriptForAsk(meetingId: meetingId)
+        Task {
+            let outcome = await AskEngine.answer(question: q, transcript: transcript)
+            guard var list = self.qas[meetingId],
+                  let idx = list.lastIndex(where: { $0.question == q && $0.pending }) else { return }
+            switch outcome {
+            case .text(let text, let engine):
+                list[idx].answer = text
+                list[idx].engine = engine
+            case .unavailable(let reason):
+                list[idx].answer = reason
+                list[idx].engine = nil
+            }
+            list[idx].pending = false
+            self.qas[meetingId] = list
+        }
+    }
+
+    private func transcriptForAsk(meetingId: Int64) -> String {
+        var entries = Database.shared.segments(meetingId: meetingId).map {
+            AskTranscript.Entry(channel: $0.channel, t: $0.t, text: $0.text)
+        }
+        if case let .recording(id, _, _) = recording, id == meetingId {
+            if !liveYou.isEmpty {
+                entries.append(AskTranscript.Entry(channel: "You", t: nil, text: liveYou + " (still speaking)"))
+            }
+            if !liveOthers.isEmpty {
+                entries.append(AskTranscript.Entry(channel: "Others", t: nil, text: liveOthers + " (still speaking)"))
+            }
+        }
+        return AskTranscript.build(entries: entries)
     }
 
     // MARK: - Calendar
@@ -178,6 +234,7 @@ final class AppState: ObservableObject {
             recording = .recording(meetingId: meetingId, startedAt: startedAt, appName: appName)
             statusLine = manual ? "Recording (manual)" : "Recording \(appName)"
             reloadMeetings()
+            selectedMeetingId = meetingId  // bring the live transcript to the front
         }
     }
 

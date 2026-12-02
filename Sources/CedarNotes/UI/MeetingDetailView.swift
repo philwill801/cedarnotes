@@ -15,30 +15,44 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(segments) { segment in
-                        TranscriptRow(segment: segment)
-                    }
-                    if meeting.id == currentRecordingId {
-                        if !state.liveYou.isEmpty {
-                            TranscriptRow(channel: "You", t: nil, text: state.liveYou, live: true)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(segments) { segment in
+                            TranscriptRow(segment: segment)
                         }
-                        if !state.liveOthers.isEmpty {
-                            TranscriptRow(channel: "Others", t: nil, text: state.liveOthers, live: true)
+                        if meeting.id == currentRecordingId {
+                            if !state.liveYou.isEmpty {
+                                TranscriptRow(channel: "You", t: nil, text: state.liveYou, live: true)
+                            }
+                            if !state.liveOthers.isEmpty {
+                                TranscriptRow(channel: "Others", t: nil, text: state.liveOthers, live: true)
+                            }
                         }
+                        if segments.isEmpty && meeting.id != currentRecordingId {
+                            Text("No transcript captured for this meeting.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 40)
+                        }
+                        Color.clear.frame(height: 1).id("transcript-bottom")
                     }
-                    if segments.isEmpty && meeting.id != currentRecordingId {
-                        Text("No transcript captured for this meeting.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 40)
-                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .onChange(of: segments.count) { _, _ in
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                }
+                .onChange(of: state.liveYou) { _, _ in
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                }
+                .onChange(of: state.liveOthers) { _, _ in
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                }
             }
+            Divider()
+            askSection
         }
         .onAppear(perform: reload)
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
@@ -232,6 +246,75 @@ struct MeetingDetailView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(CedarTheme.accentEdge, lineWidth: 1)
         )
+    }
+
+    // MARK: - Ask (mid-call questions, on-device)
+
+    @State private var askText = ""
+
+    private var askItems: [MeetingQA] {
+        state.qas[meeting.id] ?? []
+    }
+
+    private var askSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !askItems.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(askItems) { qa in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(qa.question)
+                                    .font(.callout.weight(.semibold))
+                                if qa.pending {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Thinking on-device…")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(qa.answer)
+                                        .font(.callout)
+                                        .textSelection(.enabled)
+                                    if let engine = qa.engine {
+                                        Text("answered on-device by \(engine)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "questionmark.bubble")
+                    .foregroundStyle(.secondary)
+                TextField("Ask about this meeting…", text: $askText)
+                    .textFieldStyle(.plain)
+                    .onSubmit(submitAsk)
+                if askItems.contains(where: { $0.pending }) {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Ask", action: submitAsk)
+                    .controlSize(.small)
+                    .disabled(askText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || askItems.contains(where: { $0.pending }))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+    }
+
+    private func submitAsk() {
+        let q = askText
+        askText = ""
+        state.ask(meetingId: meeting.id, question: q)
     }
 
     private func reload() {

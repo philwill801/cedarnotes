@@ -60,7 +60,7 @@ final class Summarizer {
 
     // MARK: - Ollama
 
-    private static let ollamaBase = URL(string: "http://127.0.0.1:11434")!
+    static let ollamaBase = URL(string: "http://127.0.0.1:11434")!
     private static let preferredModels = ["llama3.1:8b", "llama3.1", "llama3.2", "qwen2.5", "mistral", "gemma2"]
 
     private static func ollamaSummary(transcript: String) async -> String? {
@@ -88,7 +88,7 @@ final class Summarizer {
         }
     }
 
-    private static func pickOllamaModel() async -> String? {
+    static func pickOllamaModel() async -> String? {
         let override = UserDefaults.standard.string(forKey: "ollamaModel")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let override, !override.isEmpty { return override }
