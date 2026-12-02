@@ -80,6 +80,46 @@ final class AppState: ObservableObject {
         meetings = Database.shared.meetings()
     }
 
+    // MARK: - Re-transcribe saved audio
+
+    /// True when this meeting has a recording on disk (plaintext while recording,
+    /// encrypted at rest afterward).
+    func hasAudio(meetingId: Int64) -> Bool {
+        let wav = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+        if FileManager.default.fileExists(atPath: wav.path) { return true }
+        return FileManager.default.fileExists(atPath: AudioVault.encryptedURL(for: wav).path)
+    }
+
+    /// Transcribe the saved recording into an empty transcript, on-device, then run
+    /// the normal post steps (speaker split + summary). Saves calls whose live
+    /// transcription failed (e.g. Dictation off during the call).
+    func retranscribe(meetingId: Int64) {
+        guard !workingOnMeeting.contains(meetingId) else { return }
+        workingOnMeeting.insert(meetingId)
+        statusLine = "Transcribing the saved audio on-device…"
+        Task {
+            defer {
+                workingOnMeeting.remove(meetingId)
+                reloadMeetings()
+            }
+            let wavURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            guard let plainURL = AudioVault.plaintextURL(for: wavURL) else {
+                statusLine = "No audio found for this meeting."
+                return
+            }
+            defer { AudioVault.removeTemp(plainURL) }
+            switch await OfflineTranscriber.transcribe(meetingId: meetingId, audioURL: plainURL) {
+            case .segmentsAdded(let n):
+                statusLine = "Transcribed \(n) segments; splitting speakers and summarizing…"
+            case .unavailable(let reason):
+                statusLine = reason
+                return
+            }
+            await postProcess(meetingId: meetingId)
+            statusLine = ""
+        }
+    }
+
     // MARK: - Mid-call Ask
 
     /// Answer a question from the transcript so far, on-device (Apple Intelligence

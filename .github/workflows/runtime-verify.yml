@@ -197,6 +197,16 @@ jobs:
           # this machine (Dictation disabled) - check the log lines.
           exit $rc
 
+      - name: Offline re-transcribe of a saved wav into the database (speech auth already granted above)
+        id: retranscribe
+        continue-on-error: true
+        run: |
+          export CEDARNOTES_DB_DIR="$RUNNER_TEMP/retrans-db"
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b1.wav" || rc=$?
+          echo "retranscribe-test exit=$rc"
+          exit $rc
+
       - name: Install Ollama (free local summary engine)
         id: ollama
         continue-on-error: true
@@ -261,6 +271,7 @@ jobs:
           check ollama "${{ steps.ollama.outcome }}"
           check summary "${{ steps.summary.outcome }}"
           check ask "${{ steps.ask.outcome }}"
+          check retranscribe "${{ steps.retranscribe.outcome }}"
           check calendar "${{ steps.calendar.outcome }}"
           check dbkey "${{ steps.dbkey.outcome }}"
           if [ -n "$failed" ]; then

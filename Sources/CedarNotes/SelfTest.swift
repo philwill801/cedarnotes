@@ -18,6 +18,7 @@ enum SelfTest {
     static var transcribeTestInvoked: Bool { CommandLine.arguments.contains("--transcribe-test") }
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
     static var askTestInvoked: Bool { CommandLine.arguments.contains("--ask-test") }
+    static var retranscribeTestInvoked: Bool { CommandLine.arguments.contains("--retranscribe-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
@@ -832,6 +833,48 @@ enum SelfTest {
             exit(2)
         case nil:
             print("BLOCKED: ask engine returned nothing")
+            fflush(stdout)
+            exit(2)
+        }
+    }
+
+    /// End-to-end: saved wav -> OfflineTranscriber -> segments in the database.
+    /// Uses CEDARNOTES_DB_DIR (set by the harness) so the real library is untouched.
+    static func runRetranscribeTest() -> Never {
+        guard let path = arg(after: "--retranscribe-test") else {
+            print("FAIL: --retranscribe-test needs a wav path")
+            exit(1)
+        }
+        let meetingId = Database.shared.createMeeting(appName: "Test", title: "Re-transcribe test")
+        final class OutcomeBox: @unchecked Sendable { var outcome: OfflineTranscriber.Outcome? }
+        let box = OutcomeBox()
+        let done = DispatchSemaphore(value: 0)
+        Task {
+            box.outcome = await OfflineTranscriber.transcribe(meetingId: meetingId, audioURL: URL(fileURLWithPath: path))
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 300) == .timedOut {
+            print("BLOCKED: offline re-transcribe timed out after 300s")
+            exit(2)
+        }
+        switch box.outcome {
+        case .segmentsAdded(let n)?:
+            let segs = Database.shared.segments(meetingId: meetingId)
+            let timed = segs.filter { $0.t > 0 }.count
+            print("INFO: \(n) segments written, \(timed) with nonzero timestamps")
+            if let first = segs.first { print("INFO: first segment [\(first.t)s] \(first.text.prefix(80))") }
+            let ok = n > 0 && segs.count == n && timed > 0
+            print(ok
+                ? "PASS: offline re-transcribe wrote timestamped segments to the database"
+                : "FAIL: segments missing or untimestamped")
+            fflush(stdout)
+            exit(ok ? 0 : 1)
+        case .unavailable(let reason)?:
+            print("BLOCKED: offline re-transcribe unavailable: \(reason)")
+            fflush(stdout)
+            exit(2)
+        case nil:
+            print("BLOCKED: offline re-transcribe returned nothing")
             fflush(stdout)
             exit(2)
         }

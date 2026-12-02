@@ -30,11 +30,34 @@ struct MeetingDetailView: View {
                             }
                         }
                         if segments.isEmpty && meeting.id != currentRecordingId {
-                            Text("No transcript captured for this meeting.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.top, 40)
+                            VStack(spacing: 10) {
+                                Text("No transcript captured for this meeting.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                if state.hasAudio(meetingId: meeting.id) {
+                                    Button {
+                                        state.retranscribe(meetingId: meeting.id)
+                                    } label: {
+                                        Label("Transcribe the saved audio", systemImage: "waveform")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(CedarTheme.accent)
+                                    .disabled(processing)
+                                    Text("On-device, from the recording saved on this Mac.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if processing {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Working…")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 40)
                         }
                         Color.clear.frame(height: 1).id("transcript-bottom")
                     }
