@@ -1,0 +1,21 @@
+name: diag-hello
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal probe, adhoc sign, zip
+        run: |
+          clang -O2 -arch arm64 -arch x86_64 diag/hello.c -o probe
+          codesign --force --sign - probe
+          file probe
+          codesign -dv probe 2>&1 | head -4
+          zip probe.zip probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: probe.zip
