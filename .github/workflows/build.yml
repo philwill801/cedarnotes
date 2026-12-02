@@ -10,6 +10,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Write OAuth client config from repo secret
+        env:
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_OAUTH_CLIENT_JSON" ]; then
+            mkdir -p config
+            printf '%s' "$GOOGLE_OAUTH_CLIENT_JSON" > config/oauth-client.json
+            echo "OAuth client config written: $(sed -n 's/.*\"client_id\"[^\"]*\"\([^\"]*\)\".*/\1/p' config/oauth-client.json | head -1)"
+          else
+            echo "WARNING: GOOGLE_OAUTH_CLIENT_JSON secret absent - placeholder build (calendar connect disabled)"
+          fi
+
       - name: Build CedarNotes.app (full Swift compile)
         run: bash build.sh
 

@@ -15,6 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Write OAuth client config from repo secret
+        env:
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_OAUTH_CLIENT_JSON" ]; then
+            mkdir -p config
+            printf '%s' "$GOOGLE_OAUTH_CLIENT_JSON" > config/oauth-client.json
+            echo "OAuth client config written"
+          fi
+
       - name: Build and zip like a release
         run: |
           export CI=true
@@ -32,6 +42,40 @@ jobs:
           xattr -l CedarNotes.app
           echo "--- gatekeeper verdict pre-approval (expect reject) ---"
           spctl --assess --type execute -vv CedarNotes.app || echo SPCTL_REJECTED_AS_EXPECTED
+
+      - name: Denied-first-launch leg (Gatekeeper inode-keyed deny cache, macOS 26/27 bug class)
+        run: |
+          cd /tmp/userland
+          rm -f ~/Library/Logs/CedarNotes/launch.log
+          cp -R CedarNotes.app /tmp/sacrificial.app
+          echo "--- exec while quarantined (expect Gatekeeper refusal) ---"
+          /tmp/sacrificial.app/Contents/MacOS/CedarNotes >/tmp/deny.log 2>&1 & P=$!
+          sleep 8
+          if kill -0 $P 2>/dev/null; then
+            echo "quarantined exec still present after 8s; killing"; kill -9 $P 2>/dev/null || true
+          else
+            wait $P && echo "quarantined exec returned 0 (unexpected)" || echo "quarantined exec refused (rc=$?), as expected"
+          fi
+          echo "--- clear quarantine on the SAME inode, relaunch, require window ---"
+          xattr -dr com.apple.quarantine /tmp/sacrificial.app
+          rm -f ~/Library/Logs/CedarNotes/launch.log
+          /tmp/sacrificial.app/Contents/MacOS/CedarNotes >/tmp/deny2.log 2>&1 & P2=$!
+          OK=0
+          for i in $(seq 1 25); do
+            sleep 1
+            if grep -q "main window shown" ~/Library/Logs/CedarNotes/launch.log 2>/dev/null; then OK=1; break; fi
+            kill -0 $P2 2>/dev/null || break
+          done
+          if [ "$OK" = 1 ]; then
+            echo "DENY_CACHE_LEG_OK: launch after approval reached window"
+          else
+            echo "DENY_CACHE_HANG: approved relaunch never reached window - this runner reproduces the macOS 26/27 inode-keyed Gatekeeper launch-block cache (Apple bug; fix = fresh inode copy or adhoc re-sign)"
+            sample $P2 3 1 2>/dev/null | head -30 || true
+            exit 1
+          fi
+          pkill -x CedarNotes || true
+          sleep 1
+          rm -f ~/Library/Logs/CedarNotes/launch.log
 
       - name: Launch as an approved user would (Open Anyway removes quarantine)
         run: |
