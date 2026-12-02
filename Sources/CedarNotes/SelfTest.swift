@@ -894,10 +894,6 @@ enum SelfTest {
             print("SKIP: SpeechAnalyzer requires macOS 26+")
             exit(0)
         }
-        guard AnalyzerChannelTranscriber.isEngineAvailable else {
-            print("SKIP: SpeechTranscriber is not available on this machine")
-            exit(0)
-        }
         guard let full = readWAVMonoFloat(path) else {
             print("FAIL: cannot read wav \(path)")
             exit(1)

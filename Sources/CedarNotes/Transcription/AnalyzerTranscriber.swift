@@ -28,6 +28,22 @@ protocol LiveChannelTranscribing: AnyObject {
     func stop()
 }
 
+enum AnalyzerEngineError: LocalizedError {
+    /// Neither SpeechTranscriber nor DictationTranscriber offers an English
+    /// model on this Mac. Callers may fall back to another engine.
+    case noSupportedModule
+    case noCompatibleFormat
+
+    var errorDescription: String? {
+        switch self {
+        case .noSupportedModule:
+            return "no on-device speech model for English is offered on this Mac"
+        case .noCompatibleFormat:
+            return "no audio format compatible with the speech model"
+        }
+    }
+}
+
 #if compiler(>=6.2)
 
 /// AVAudioConverter wrapper that normalizes any capture buffer to the format
@@ -101,31 +117,86 @@ final class AnalyzerBufferConverter: @unchecked Sendable {
     }
 }
 
-/// Live transcription channel backed by SpeechAnalyzer / SpeechTranscriber
-/// (macOS 26+). Apple's new on-device speech-to-text model, built for long-form
-/// meeting audio and low-latency live results. Its assets are downloaded once
-/// by the system via AssetInventory (free, no account), and it does NOT require
-/// the Dictation system setting - WWDC25 session 277: "you will NOT need to tell
-/// your users to go into Settings and turn on Siri or keyboard dictation for any
-/// particular language." Transcription is entirely on-device; there is no
-/// server path to fall back to.
+/// One speech-to-text module for SpeechAnalyzer: Apple's new model
+/// (SpeechTranscriber) where the hardware supports it - isAvailable is
+/// hardware-sensitive and is false on some Macs and VMs - otherwise the
+/// dictation-model module (DictationTranscriber), which uses the same model as
+/// system dictation but, unlike the old SFSpeechRecognizer path, does NOT need
+/// the Dictation system setting (WWDC25 session 277: "you will NOT need to tell
+/// your users to go into Settings and turn on Siri or keyboard dictation for
+/// any particular language"). Both run entirely on-device; assets download once
+/// via AssetInventory (free, system-managed, no account).
+@available(macOS 26.0, *)
+enum AnalyzerModule {
+    case transcriber(SpeechTranscriber, Locale)
+    case dictation(DictationTranscriber, Locale)
+
+    var speechModule: any SpeechModule {
+        switch self {
+        case .transcriber(let t, _): return t
+        case .dictation(let d, _): return d
+        }
+    }
+    var locale: Locale {
+        switch self {
+        case .transcriber(_, let l): return l
+        case .dictation(_, let l): return l
+        }
+    }
+    var name: String {
+        switch self {
+        case .transcriber: return "SpeechTranscriber"
+        case .dictation: return "DictationTranscriber"
+        }
+    }
+
+    /// Pick the best available module, reserve its locale, and download its
+    /// on-device assets when missing. live=true picks a preset with volatile
+    /// (partial) results for the live view; live=false picks the time-indexed
+    /// preset for saved files. Returns the module plus whether this call
+    /// created the locale reservation (and therefore must release it).
+    static func prepare(live: Bool, status: (String) -> Void = { _ in }) async throws -> (AnalyzerModule, Bool) {
+        let wanted = Locale(identifier: "en-US")
+        if SpeechTranscriber.isAvailable,
+           let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
+            let created = try await AssetInventory.reserve(locale: locale)
+            let t = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            do {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [t]) {
+                    status("Downloading the on-device speech model (first run only)…")
+                    try await request.downloadAndInstall()
+                }
+            } catch {
+                if created { _ = await AssetInventory.release(reservedLocale: locale) }
+                throw error
+            }
+            return (.transcriber(t, locale), created)
+        }
+        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: wanted) {
+            let created = try await AssetInventory.reserve(locale: locale)
+            let d = DictationTranscriber(locale: locale, preset: live ? .progressiveLongDictation : .timeIndexedLongDictation)
+            do {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [d]) {
+                    status("Downloading the on-device speech model (first run only)…")
+                    try await request.downloadAndInstall()
+                }
+            } catch {
+                if created { _ = await AssetInventory.release(reservedLocale: locale) }
+                throw error
+            }
+            return (.dictation(d, locale), created)
+        }
+        throw AnalyzerEngineError.noSupportedModule
+    }
+}
+
+/// Live transcription channel backed by SpeechAnalyzer (macOS 26+). See
+/// AnalyzerModule for the module policy. Buffers captured while the engine
+/// prepares (first run downloads the model) are queued and flushed when ready;
+/// the wav on disk is always the full-fidelity fallback.
 @available(macOS 26.0, *)
 final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     typealias Channel = ChannelTranscriber.Channel
-
-    enum EngineError: LocalizedError {
-        case unsupportedLocale
-        case noCompatibleFormat
-
-        var errorDescription: String? {
-            switch self {
-            case .unsupportedLocale:
-                return "no on-device speech model for English is offered on this Mac"
-            case .noCompatibleFormat:
-                return "no audio format compatible with the speech model"
-            }
-        }
-    }
 
     let channel: Channel
     var onFinal: (String, TimeInterval) -> Void = { _, _ in }
@@ -134,15 +205,9 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     var onFatalError: (String) -> Void = { _ in }
     var onStatus: (String) -> Void = { _ in }
 
-    /// Whether the SpeechAnalyzer engine can run here at all (macOS 26+ on
-    /// supported hardware). When false the caller falls back to
-    /// ChannelTranscriber (classic on-device recognition, needs Dictation).
-    static var isEngineAvailable: Bool { SpeechTranscriber.isAvailable }
-
     private var meetingStart = Date()
     private var stopped = false
     private var ready = false
-    private var transcriber: SpeechTranscriber?
     private var analyzer: SpeechAnalyzer?
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var converter: AnalyzerBufferConverter?
@@ -151,8 +216,7 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     private var reservedLocale: Locale?
     private var ownsReservation = false
     private let lock = NSLock()
-    /// Buffers captured while the engine prepares (first run downloads the
-    /// model). Newest ~500 chunks kept; audio is also on disk via the wav.
+    /// Buffers captured while the engine prepares. Newest ~500 chunks kept.
     private var pending: [AVAudioPCMBuffer] = []
 
     init(channel: Channel) {
@@ -169,30 +233,19 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
 
     private func startAsync() async {
         do {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
-                throw EngineError.unsupportedLocale
-            }
             try Task.checkCancellation()
-            let created = try await AssetInventory.reserve(locale: locale)
+            let (module, created) = try await AnalyzerModule.prepare(live: true, status: onStatus)
             ownsReservation = created
-            reservedLocale = locale
-
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                onStatus("Downloading the on-device speech model (first run only)…")
-                NSLog("CedarNotes: downloading SpeechTranscriber assets for %@", channel.rawValue)
-                try await request.downloadAndInstall()
-            }
+            reservedLocale = module.locale
             try Task.checkCancellation()
-            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-                throw EngineError.noCompatibleFormat
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.speechModule]) else {
+                throw AnalyzerEngineError.noCompatibleFormat
             }
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let analyzer = SpeechAnalyzer(modules: [module.speechModule])
             let (inputSequence, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
             try await analyzer.start(inputSequence: inputSequence)
 
             lock.lock()
-            self.transcriber = transcriber
             self.analyzer = analyzer
             self.continuation = continuation
             self.converter = AnalyzerBufferConverter(outputFormat: format)
@@ -201,26 +254,32 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
             ready = true
             lock.unlock()
             for buffer in queued { feed(buffer) }
-            NSLog("CedarNotes: SpeechAnalyzer channel ready (%@, %.0fHz)", channel.rawValue, format.sampleRate)
+            NSLog("CedarNotes: SpeechAnalyzer channel ready (%@, module %@, %.0fHz)", channel.rawValue, module.name, format.sampleRate)
 
-            resultTask = Task { [weak self, transcriber] in
-                do {
-                    for try await result in transcriber.results {
-                        guard let self, !self.stopped else { return }
-                        let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { continue }
-                        if result.isFinal {
-                            let seconds = CMTimeGetSeconds(result.range.start)
-                            self.onFinal(text, seconds.isFinite && seconds >= 0 ? seconds : Date().timeIntervalSince(self.meetingStart))
-                        } else {
-                            self.onPartial(text)
+            switch module {
+            case .transcriber(let t, _):
+                resultTask = Task { [weak self] in
+                    do {
+                        for try await r in t.results {
+                            self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
                         }
+                    } catch is CancellationError {
+                    } catch {
+                        guard let self, !self.stopped else { return }
+                        self.onError("speech analyzer stream ended: \(error.localizedDescription)")
                     }
-                } catch is CancellationError {
-                    // stop() cancelled the stream.
-                } catch {
-                    guard let self, !self.stopped else { return }
-                    self.onError("speech analyzer stream ended: \(error.localizedDescription)")
+                }
+            case .dictation(let d, _):
+                resultTask = Task { [weak self] in
+                    do {
+                        for try await r in d.results {
+                            self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
+                        }
+                    } catch is CancellationError {
+                    } catch {
+                        guard let self, !self.stopped else { return }
+                        self.onError("speech analyzer stream ended: \(error.localizedDescription)")
+                    }
                 }
             }
         } catch is CancellationError {
@@ -229,6 +288,17 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
             guard !stopped else { return }
             NSLog("CedarNotes: SpeechAnalyzer failed to start (%@): %@", channel.rawValue, error.localizedDescription)
             onFatalError("Live transcription could not start (\(error.localizedDescription)). Audio is still being saved; transcribe it after the call from the meeting view.")
+        }
+    }
+
+    private func receive(_ raw: String, isFinal: Bool, start: Double) {
+        guard !stopped else { return }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if isFinal {
+            onFinal(text, start.isFinite && start >= 0 ? start : Date().timeIntervalSince(meetingStart))
+        } else {
+            onPartial(text)
         }
     }
 
@@ -276,7 +346,6 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
         lock.lock()
         let analyzer = self.analyzer
         self.analyzer = nil
-        self.transcriber = nil
         self.continuation = nil
         self.converter = nil
         pending.removeAll()
@@ -287,7 +356,7 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
         }
         if ownsReservation, let locale = reservedLocale {
             ownsReservation = false
-            Task { await AssetInventory.release(reservedLocale: locale) }
+            Task { _ = await AssetInventory.release(reservedLocale: locale) }
         }
     }
 }
@@ -298,7 +367,7 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
 // engine unavailable so every caller falls back to the classic recognizer.
 // Shipping builds come from build.yml on a macos-26 runner (Xcode 26), which
 // compiles the real engine above; runtime use is additionally gated by
-// @available(macOS 26) and isEngineAvailable.
+// @available(macOS 26).
 final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     typealias Channel = ChannelTranscriber.Channel
     let channel: Channel
@@ -307,7 +376,6 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     var onError: (String) -> Void = { _ in }
     var onFatalError: (String) -> Void = { _ in }
     var onStatus: (String) -> Void = { _ in }
-    static var isEngineAvailable: Bool { false }
     init(channel: Channel) { self.channel = channel }
     func start(meetingStart: Date) {}
     func append(_ buffer: AVAudioPCMBuffer) {}

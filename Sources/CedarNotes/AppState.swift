@@ -226,12 +226,15 @@ final class AppState: ObservableObject {
             let micCap = MicCapture(converter: converter)
             // Engine choice: SpeechAnalyzer (macOS 26+) manages its own on-device
             // model and does NOT need the Dictation system setting (Phil's
-            // requirement, 2026-12-02). Older macOS falls back to the classic
-            // on-device recognizer, which does need Dictation. Both on-device only.
+            // requirement, 2026-12-02). Module policy inside AnalyzerModule:
+            // Apple's new SpeechTranscriber model where the hardware supports it,
+            // DictationTranscriber otherwise - neither needs Dictation. Older macOS
+            // falls back to the classic on-device recognizer, which does need
+            // Dictation. Everything stays on-device.
             let youT: any LiveChannelTranscribing
             let othersT: any LiveChannelTranscribing
             var usingAnalyzer = false
-            if #available(macOS 26.0, *), AnalyzerChannelTranscriber.isEngineAvailable {
+            if #available(macOS 26.0, *) {
                 NSLog("CedarNotes: live engine = SpeechAnalyzer (on-device, no Dictation setting needed)")
                 youT = AnalyzerChannelTranscriber(channel: .you)
                 othersT = AnalyzerChannelTranscriber(channel: .others)

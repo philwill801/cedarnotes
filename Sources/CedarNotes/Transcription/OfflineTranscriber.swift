@@ -120,56 +120,79 @@ enum OfflineTranscriber {
 #if compiler(>=6.2)
     /// SpeechAnalyzer file transcription (macOS 26+): one timestamped row per
     /// finalized utterance, entirely on-device, no Dictation setting involved.
-    /// Returns nil only when the engine cannot run on this Mac at all.
+    /// Module policy in AnalyzerModule: Apple's new model where the hardware
+    /// supports it, the dictation-model module otherwise. Returns nil only when
+    /// no SpeechAnalyzer module can run here at all.
     @available(macOS 26.0, *)
     static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL) async -> Outcome? {
-        guard SpeechTranscriber.isAvailable else { return nil }
+        let prepared: (AnalyzerModule, Bool)
         do {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else { return nil }
-            let createdReservation = try await AssetInventory.reserve(locale: locale)
-            defer {
-                if createdReservation {
-                    Task { await AssetInventory.release(reservedLocale: locale) }
-                }
-            }
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                NSLog("CedarNotes: downloading SpeechTranscriber assets for saved-audio transcribe")
-                try await request.downloadAndInstall()
-            }
-            let audioFile = try AVAudioFile(forReading: audioURL)
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            let collector = Task { () -> [(text: String, t: TimeInterval)] in
-                var rows: [(text: String, t: TimeInterval)] = []
-                do {
-                    for try await result in transcriber.results where result.isFinal {
-                        let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { continue }
-                        let start = CMTimeGetSeconds(result.range.start)
-                        rows.append((text, start.isFinite && start >= 0 ? start : 0))
-                    }
-                } catch {
-                    NSLog("CedarNotes: SpeechAnalyzer file results stream ended: %@", error.localizedDescription)
-                }
-                return rows
-            }
-            do {
-                try await analyzer.start(inputAudioFile: audioFile, finishAfterFile: true)
-            } catch {
-                await analyzer.cancelAndFinishNow()
-                collector.cancel()
-                return .unavailable("On-device transcription of the saved audio failed: \(error.localizedDescription)")
-            }
-            let rows = await collector.value
-            for row in rows {
-                Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: row.text)
-            }
-            return rows.isEmpty
-                ? .unavailable("Nothing was transcribed from the audio.")
-                : .segmentsAdded(rows.count)
+            prepared = try await AnalyzerModule.prepare(live: false)
+        } catch AnalyzerEngineError.noSupportedModule {
+            return nil
         } catch {
             return .unavailable("The on-device speech model could not be prepared: \(error.localizedDescription)")
         }
+        let (module, createdReservation) = prepared
+        NSLog("CedarNotes: saved-audio transcribe using module %@", module.name)
+        defer {
+            if createdReservation {
+                Task { _ = await AssetInventory.release(reservedLocale: module.locale) }
+            }
+        }
+        let audioFile: AVAudioFile
+        do {
+            audioFile = try AVAudioFile(forReading: audioURL)
+        } catch {
+            return .unavailable("Could not read the saved audio file: \(error.localizedDescription)")
+        }
+        let analyzer = SpeechAnalyzer(modules: [module.speechModule])
+        async let rows = collectRows(module)
+        do {
+            try await analyzer.start(inputAudioFile: audioFile, finishAfterFile: true)
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            return .unavailable("On-device transcription of the saved audio failed: \(error.localizedDescription)")
+        }
+        let collected = await rows
+        for row in collected {
+            Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: row.text)
+        }
+        return collected.isEmpty
+            ? .unavailable("Nothing was transcribed from the audio.")
+            : .segmentsAdded(collected.count)
+    }
+
+    /// Collect finalized, timestamped utterance rows from whichever module ran.
+    /// Consumption must start before the analyzer starts (results stream live).
+    @available(macOS 26.0, *)
+    private static func collectRows(_ module: AnalyzerModule) async -> [(text: String, t: TimeInterval)] {
+        func row(_ raw: AttributedString, _ range: CMTimeRange) -> (String, TimeInterval)? {
+            let text = String(raw.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            let s = CMTimeGetSeconds(range.start)
+            return (text, s.isFinite && s >= 0 ? s : 0)
+        }
+        var rows: [(text: String, t: TimeInterval)] = []
+        switch module {
+        case .transcriber(let t, _):
+            do {
+                for try await r in t.results where r.isFinal {
+                    if let row = row(r.text, r.range) { rows.append(row) }
+                }
+            } catch {
+                NSLog("CedarNotes: SpeechAnalyzer file results stream ended: %@", error.localizedDescription)
+            }
+        case .dictation(let d, _):
+            do {
+                for try await r in d.results where r.isFinal {
+                    if let row = row(r.text, r.range) { rows.append(row) }
+                }
+            } catch {
+                NSLog("CedarNotes: SpeechAnalyzer file results stream ended: %@", error.localizedDescription)
+            }
+        }
+        return rows
     }
 #else
     @available(macOS 26.0, *)
