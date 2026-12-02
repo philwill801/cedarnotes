@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15, macos-26]
+        os: [macos-15, macos-26]  # shipped artifact is arm64-only; Intel compile health stays in build.yml + runtime-verify
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,7 @@ jobs:
         run: |
           export CI=true
           ./build.sh
+          bash Scripts/make-release-app.sh  # ship packaging: arm64-only
           ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/cedarnotes-test.zip"
           md5 "$RUNNER_TEMP/cedarnotes-test.zip"
 

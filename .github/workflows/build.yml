@@ -25,6 +25,9 @@ jobs:
       - name: Build CedarNotes.app (full Swift compile)
         run: bash build.sh
 
+      - name: Thin to arm64 (shipping packaging - macOS 27 holds the fat binary)
+        run: bash Scripts/make-release-app.sh
+
       - name: Run importer test suite
         run: bash tests/run-tests.sh
 
