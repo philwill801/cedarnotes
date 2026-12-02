@@ -763,8 +763,8 @@ enum SelfTest {
             box.outcome = await Summarizer.summarize(transcript: transcript)
             done.signal()
         }
-        if done.wait(timeout: .now() + 300) == .timedOut {
-            print("BLOCKED: summary generation timed out after 300s")
+        if done.wait(timeout: .now() + 700) == .timedOut {
+            print("BLOCKED: summary generation timed out after 700s")
             exit(2)
         }
         switch box.outcome {

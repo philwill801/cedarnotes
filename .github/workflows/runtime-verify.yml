@@ -205,6 +205,8 @@ jobs:
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
           sleep 5
           ollama pull llama3.2:3b
+          # Warm the model into memory so the app's first request does not pay the cold-load cost on a slow runner
+          curl -s -m 600 http://127.0.0.1:11434/api/generate -d '{"model":"llama3.2:3b","prompt":"Say OK","stream":false,"keep_alive":"45m"}' | head -c 300 || true
 
       - name: Summary generation through the app's Summarizer
         id: summary

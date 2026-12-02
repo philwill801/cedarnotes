@@ -68,7 +68,7 @@ final class Summarizer {
         var request = URLRequest(url: ollamaBase.appendingPathComponent("api/generate"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 180
+        request.timeoutInterval = 600  # first request on a cold model can load 2-8 GB into memory; be forgiving
         let body: [String: Any] = [
             "model": model,
             "stream": false,
