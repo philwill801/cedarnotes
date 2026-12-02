@@ -1,0 +1,89 @@
+name: diag-bisect
+
+# Builds the launch-hang bisect pack for macOS 27 diagnostics (workflow_dispatch only).
+# Products:
+#   probe-swift        bare Swift hello (universal, adhoc) - is any Swift binary held?
+#   probe-swift-fw     same + CedarNotes' framework load list - is a framework load held?
+#   ProbeApp.app       the known-good C probe inside CedarNotes' bundle structure/Info.plist
+#                      (same bundle id) - is bundle context the trigger?
+#   CedarNotes-thin.app  full app, arm64-only slice - is the fat layout the trigger?
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write OAuth client config from repo secret
+        env:
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_OAUTH_CLIENT_JSON" ]; then
+            mkdir -p config
+            printf '%s' "$GOOGLE_OAUTH_CLIENT_JSON" > config/oauth-client.json
+            echo "OAuth client config written"
+          fi
+
+      - name: Build CedarNotes.app (universal, for the thin variant)
+        run: |
+          export CI=true
+          ./build.sh
+
+      - name: probe-swift (bare Swift hello, universal, adhoc)
+        run: |
+          mkdir -p diag-out
+          printf 'print("probe-swift alive")\n' > /tmp/hello.swift
+          swiftc -O /tmp/hello.swift -o /tmp/ps-arm64 -target arm64-apple-macos14.0
+          swiftc -O /tmp/hello.swift -o /tmp/ps-x64 -target x86_64-apple-macos14.0
+          lipo -create /tmp/ps-arm64 /tmp/ps-x64 -output diag-out/probe-swift
+          codesign --force --sign - diag-out/probe-swift
+          echo '== probe-swift dylibs =='; otool -L diag-out/probe-swift | head -12
+
+      - name: probe-swift-fw (Swift hello + CedarNotes framework load list)
+        run: |
+          FW="-framework Security -framework Foundation -framework AVFAudio -framework AVFoundation -framework AppKit -framework Combine -framework CoreAudio -framework CoreFoundation -framework CoreMedia -framework CryptoKit -framework NaturalLanguage -framework Network -framework ScreenCaptureKit -framework Speech -framework SwiftUI"
+          swiftc -O /tmp/hello.swift -o /tmp/pf-arm64 -target arm64-apple-macos14.0 $FW
+          swiftc -O /tmp/hello.swift -o /tmp/pf-x64 -target x86_64-apple-macos14.0 $FW
+          lipo -create /tmp/pf-arm64 /tmp/pf-x64 -output diag-out/probe-swift-fw
+          codesign --force --sign - diag-out/probe-swift-fw
+          echo '== probe-swift-fw dylibs =='; otool -L diag-out/probe-swift-fw | head -50
+
+      - name: ProbeApp.app (known-good C probe inside CedarNotes bundle structure)
+        run: |
+          clang -O2 -o /tmp/pc-arm64 diag/hello.c -target arm64-apple-macos14.0
+          clang -O2 -o /tmp/pc-x64 diag/hello.c -target x86_64-apple-macos14.0
+          lipo -create /tmp/pc-arm64 /tmp/pc-x64 -output /tmp/probe-c
+          mkdir -p "diag-out/ProbeApp.app/Contents/MacOS" "diag-out/ProbeApp.app/Contents/Resources"
+          cp /tmp/probe-c "diag-out/ProbeApp.app/Contents/MacOS/ProbeApp"
+          sed 's|<string>CedarNotes</string>|<string>ProbeApp</string>|' Resources/Info.plist > "diag-out/ProbeApp.app/Contents/Info.plist"
+          printf 'APPL????' > "diag-out/ProbeApp.app/Contents/PkgInfo"
+          codesign --force --deep --sign - "diag-out/ProbeApp.app"
+          plutil -p "diag-out/ProbeApp.app/Contents/Info.plist" | head -12
+
+      - name: CedarNotes-thin.app (full app, arm64-only slice)
+        run: |
+          cp -R CedarNotes.app diag-out/CedarNotes-thin.app
+          lipo -thin arm64 CedarNotes.app/Contents/MacOS/CedarNotes -output diag-out/CedarNotes-thin.app/Contents/MacOS/CedarNotes
+          codesign --force --deep --sign - diag-out/CedarNotes-thin.app
+          file diag-out/CedarNotes-thin.app/Contents/MacOS/CedarNotes
+
+      - name: Zip products
+        run: |
+          cd diag-out
+          for p in probe-swift probe-swift-fw; do
+            ditto -c -k "$p" "$p.zip"
+            xattr -w com.apple.quarantine "0183;692e0000;Safari;" "$p.zip" 2>/dev/null || true
+          done
+          for a in ProbeApp CedarNotes-thin; do
+            ditto -c -k --keepParent "$a.app" "$a.zip"
+          done
+          ls -la *.zip
+
+      - name: Upload bisect pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-bisect-pack
+          path: diag-out/*.zip
+          retention-days: 7
