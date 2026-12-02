@@ -203,8 +203,11 @@ enum OfflineTranscriber {
 #endif
 
     /// Group raw word segments into utterance rows: a new row on a pause over
-    /// 1.2s or once a row passes ~400 characters. Rows carry the timestamp of
-    /// their first word so the speaker splitter can align them to diarization.
+    /// 1.2s, once a row spans more than 8 seconds of audio, or once it passes
+    /// ~400 characters. The 8s cap keeps mid-sentence timestamps granular
+    /// enough for Ask ("what was said at 5:00") even through unbroken speech.
+    /// Rows carry the timestamp of their first word so the speaker splitter
+    /// can align them to diarization.
     private static func chunk(_ segments: [SFTranscriptionSegment]) -> [(text: String, t: TimeInterval)] {
         var rows: [(text: String, t: TimeInterval)] = []
         var current = ""
@@ -215,12 +218,16 @@ enum OfflineTranscriber {
             if current.isEmpty {
                 current = word
                 currentStart = seg.timestamp
-            } else if seg.timestamp - lastEnd > 1.2 || current.count > 400 {
+            } else if seg.timestamp - lastEnd > 1.2 || seg.timestamp - currentStart > 8.0 || current.count > 400 {
                 rows.append((current.trimmingCharacters(in: .whitespacesAndNewlines), currentStart))
                 current = word
                 currentStart = seg.timestamp
             } else {
-                current += word.hasPrefix(" ") || word.count <= 1 ? word : " " + word
+                // Punctuation arrives as its own segment (addsPunctuation) and
+                // glues to the previous word; a one-letter WORD like "I" must
+                // still get its space.
+                let isPunct = word.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+                current += (word.hasPrefix(" ") || isPunct) ? word : " " + word
             }
             lastEnd = seg.timestamp + seg.duration
         }
