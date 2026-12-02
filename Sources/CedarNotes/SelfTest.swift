@@ -871,6 +871,18 @@ enum SelfTest {
             if let first = segs.first { print("INFO: first segment [\(first.t)s] \(first.text.prefix(80))") }
             var ok = n > 0 && segs.count == n && timed > 0
             var pass = "PASS: offline re-transcribe wrote timestamped segments to the database"
+            if ok, #available(macOS 26.0, *) {
+                // macOS 26+ is Phil's actual engine (SpeechAnalyzer) and this
+                // test is the proof his saved-call recovery works: hold it to
+                // text coverage of the known script, tolerating 2 garbles on
+                // robotic `say` audio (same tolerance as the live test).
+                let joined = segs.map { $0.text.lowercased() }.joined(separator: " ")
+                let words = ["reviewed", "numbers", "comfortable", "support", "tier", "window", "matters"]
+                let missing = words.filter { !joined.contains($0) }
+                print("INFO: retranscribe script-word coverage \(words.count - missing.count)/\(words.count), missing: \(missing)")
+                ok = missing.count <= 2
+                pass = ok ? pass : "FAIL: re-transcribe dropped too much of the scripted speech"
+            }
             if !ok, #unavailable(macOS 26.0) {
                 // Pre-26 leg (classic recognizer): the Intel macOS 15 CI VM
                 // stamps words by processing time, not audio position - the

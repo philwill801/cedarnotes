@@ -63,16 +63,16 @@ jobs:
           V1=${V1:-Albert}; V2=${V2:-$V1}
           echo "Using voices: $V1 and $V2"
           say -v "$V1" -o "$T/a1.aiff" "Hi, quick update from my side. The launch checklist is done and the only open item is the pricing page."
-          # b1 is two phrases with a 2.5s silence between them: a single
-          # continuous sentence is one utterance at t=0 and can never prove
-          # timestamps are audio-anchored; the pause makes segmentation
-          # produce a second row at a nonzero timestamp.
-          say -v "$V2" -o "$T/b1a.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
+          say -v "$V2" -o "$T/b1.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
           say -v "$V2" -o "$T/b1b.aiff" "One more thing. The support window matters more than the discount."
           say -v "$V1" -o "$T/a2.aiff" "Great. I will send the final draft tomorrow morning and we can ship on Friday."
           say -v "$V2" -o "$T/b2.aiff" "Sounds good, talk then."
-          for f in a1 b1a b1b a2 b2; do afconvert -f WAVE -d LEI16@16000 "$T/$f.aiff" "$T/$f.wav"; done
-          python3 tests/concat_with_pause.py "$T/b1.wav" 2.5 "$T/b1a.wav" "$T/b1b.wav"
+          for f in a1 b1 b1b a2 b2; do afconvert -f WAVE -d LEI16@16000 "$T/$f.aiff" "$T/$f.wav"; done
+          # b3 is the retranscribe fixture: two phrases with a 2.5s silence
+          # between them. A single continuous sentence is one utterance at
+          # t=0 and can never prove timestamps are audio-anchored; the pause
+          # makes segmentation produce a second row at a nonzero timestamp.
+          python3 tests/concat_with_pause.py "$T/b3.wav" 2.5 "$T/b1.wav" "$T/b1b.wav"
           python3 tests/make_two_speaker_call.py "$T/call.wav" "$T/a1.wav" "$T/b1.wav" "$T/a2.wav" "$T/b2.wav"
           PY="$HOME/Library/Application Support/CedarNotes/diarization/venv/bin/python3"
           [ -x "$PY" ] || PY=/usr/bin/python3
@@ -209,7 +209,7 @@ jobs:
         run: |
           export CEDARNOTES_DB_DIR="$RUNNER_TEMP/retrans-db"
           rc=0
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b1.wav" || rc=$?
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b3.wav" || rc=$?
           echo "retranscribe-test exit=$rc"
           exit $rc
 
@@ -327,12 +327,13 @@ jobs:
       - name: Controlled speech wav from the Mac's own voice
         run: |
           T="$RUNNER_TEMP/voices"; mkdir -p "$T"
-          # Two phrases + 2.5s silence: see the same step in the runtime job.
-          say -o "$T/b1a.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
+          say -o "$T/b1.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
           say -o "$T/b1b.aiff" "One more thing. The support window matters more than the discount."
-          afconvert -f WAVE -d LEI16@16000 "$T/b1a.aiff" "$T/b1a.wav"
+          afconvert -f WAVE -d LEI16@16000 "$T/b1.aiff" "$T/b1.wav"
           afconvert -f WAVE -d LEI16@16000 "$T/b1b.aiff" "$T/b1b.wav"
-          python3 tests/concat_with_pause.py "$T/b1.wav" 2.5 "$T/b1a.wav" "$T/b1b.wav"
+          # b3 = the retranscribe fixture (two phrases, 2.5s silence): see the
+          # same step in the runtime job.
+          python3 tests/concat_with_pause.py "$T/b3.wav" 2.5 "$T/b1.wav" "$T/b1b.wav"
 
       - name: Live SpeechAnalyzer path transcribes with Dictation disabled
         run: |
@@ -388,6 +389,6 @@ jobs:
         run: |
           export CEDARNOTES_DB_DIR="$RUNNER_TEMP/analyzer-db2"
           rc=0
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b1.wav" 2>&1 | tee retrans26.log || rc=$?
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b3.wav" 2>&1 | tee retrans26.log || rc=$?
           echo "retranscribe-test exit=$rc"
           grep -q "PASS: offline re-transcribe wrote timestamped segments" retrans26.log
