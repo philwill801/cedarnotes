@@ -168,7 +168,10 @@ struct ContentView: View {
         switch state.recording {
         case .idle: return "On-device and private"
         case .starting: return "Starting…"
-        case .recording(_, _, let appName): return "Recording \(appName)"
+        case .recording(_, _, let appName):
+            // During recording the sidebar shows the live status line so speech-engine
+            // problems (e.g. Dictation off) are visible in the window, not just the menu bar.
+            return state.statusLine.isEmpty ? "Recording \(appName)" : state.statusLine
         }
     }
 

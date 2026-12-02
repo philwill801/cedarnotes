@@ -192,6 +192,8 @@ final class AppState: ObservableObject {
             othersT.onFatalError = { [weak self] msg in
                 Task { @MainActor in self?.statusLine = msg }
             }
+            youT.onError = { msg in NSLog("CedarNotes: recognition error (You): \(msg)") }
+            othersT.onError = { msg in NSLog("CedarNotes: recognition error (Others): \(msg)") }
 
             youT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
@@ -235,6 +237,19 @@ final class AppState: ObservableObject {
             statusLine = manual ? "Recording (manual)" : "Recording \(appName)"
             reloadMeetings()
             selectedMeetingId = meetingId  // bring the live transcript to the front
+
+            // Watchdog: if a full minute passes with no finalized or partial text on
+            // either channel, the speech engine is producing nothing - say so in the
+            // window instead of leaving a silently empty transcript.
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard let self else { return }
+                if case let .recording(id, _, _) = self.recording, id == meetingId,
+                   self.liveYou.isEmpty, self.liveOthers.isEmpty,
+                   Database.shared.segments(meetingId: meetingId).isEmpty {
+                    self.statusLine = "Nothing has been transcribed yet. Check that Dictation is on (System Settings > General > Keyboard > Dictation). Audio is still being saved."
+                }
+            }
         }
     }
 

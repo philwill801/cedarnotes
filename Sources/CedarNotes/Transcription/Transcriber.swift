@@ -52,15 +52,22 @@ final class ChannelTranscriber {
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
         guard let recognizer, recognizer.isAvailable else {
             NSLog("CedarNotes: speech recognizer unavailable")
+            onFatalError("Speech recognition is unavailable on this Mac. Turn on Dictation (System Settings > General > Keyboard > Dictation), then start recording again.")
             return
         }
         self.recognizer = recognizer
+        // Strict on-device by design (Phil's decision): never fall back to Apple's
+        // servers. If on-device recognition cannot run, say so loudly instead of
+        // silently producing nothing (or worse, transcribing off-device).
+        guard recognizer.supportsOnDeviceRecognition else {
+            NSLog("CedarNotes: on-device speech recognition not supported (Dictation off?)")
+            onFatalError("On-device transcription needs Dictation. Turn it on in System Settings > General > Keyboard > Dictation, then start recording again.")
+            return
+        }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-        currentRequiresOnDevice = request.requiresOnDeviceRecognition
+        request.requiresOnDeviceRecognition = true
+        currentRequiresOnDevice = true
         if #available(macOS 13, *) {
             request.addsPunctuation = true
         }
