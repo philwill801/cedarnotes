@@ -19,6 +19,7 @@ enum SelfTest {
     static var summarizeTestInvoked: Bool { CommandLine.arguments.contains("--summarize-test") }
     static var askTestInvoked: Bool { CommandLine.arguments.contains("--ask-test") }
     static var retranscribeTestInvoked: Bool { CommandLine.arguments.contains("--retranscribe-test") }
+    static var analyzerTestInvoked: Bool { CommandLine.arguments.contains("--analyzer-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
@@ -878,6 +879,95 @@ enum SelfTest {
             fflush(stdout)
             exit(2)
         }
+    }
+
+    /// Live SpeechAnalyzer path (macOS 26+) fed a controlled wav exactly the way
+    /// the recording pipeline feeds it: chunked buffers through append(). The
+    /// runners ship with Dictation DISABLED, so a PASS here proves the engine
+    /// transcribes without the Dictation setting - Phil's exact scenario.
+    static func runAnalyzerTest() -> Never {
+        guard let path = arg(after: "--analyzer-test") else {
+            print("FAIL: --analyzer-test needs a wav path")
+            exit(1)
+        }
+        guard #available(macOS 26.0, *) else {
+            print("SKIP: SpeechAnalyzer requires macOS 26+")
+            exit(0)
+        }
+        guard AnalyzerChannelTranscriber.isEngineAvailable else {
+            print("SKIP: SpeechTranscriber is not available on this machine")
+            exit(0)
+        }
+        guard let full = readWAVMonoFloat(path) else {
+            print("FAIL: cannot read wav \(path)")
+            exit(1)
+        }
+        final class Box: @unchecked Sendable {
+            var auth: SFSpeechRecognizerAuthorizationStatus?
+            var finals: [(String, TimeInterval)] = []
+            var partials = 0
+            var fatal: String?
+        }
+        let box = Box()
+        // Surface the speech-permission prompt up front (CI approves it with the
+        // prompt clicker); proceed either way, the fatal hook reports a hard stop.
+        let authDone = DispatchSemaphore(value: 0)
+        Task {
+            let s = await ChannelTranscriber.requestAuthorization()
+            box.auth = s
+            authDone.signal()
+        }
+        _ = authDone.wait(timeout: .now() + 90)
+        print("INFO: speech authorization = \(box.auth.map { describe($0) } ?? "no response within 90s")")
+
+        let tr = AnalyzerChannelTranscriber(channel: .others)
+        tr.onFinal = { text, t in box.finals.append((text, t)) }
+        tr.onPartial = { _ in box.partials += 1 }
+        tr.onError = { msg in print("INFO: analyzer error: \(msg)") }
+        tr.onFatalError = { msg in box.fatal = msg; print("INFO: analyzer fatal: \(msg)") }
+        tr.onStatus = { msg in print("INFO: analyzer status: \(msg)") }
+        tr.start(meetingStart: Date())
+
+        let format = full.format
+        let total = Int(full.frameLength)
+        var pos = 0
+        while pos < total {
+            let n = min(16000, total - pos)
+            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { break }
+            piece.frameLength = AVAudioFrameCount(n)
+            memcpy(piece.floatChannelData![0], full.floatChannelData![0].advanced(by: pos), n * MemoryLayout<Float32>.size)
+            tr.append(piece)
+            pos += n
+            spinMainRunLoop(0.2) // 5x real time; buffers queue while the model downloads
+        }
+        tr.endAudio()
+        // First run downloads the on-device model; allow 240s for finals,
+        // settling 8s in once the first one arrives. A fatal error ends early.
+        var waited = 0
+        while waited < 240 {
+            spinMainRunLoop(1)
+            waited += 1
+            if box.fatal != nil { break }
+            if !box.finals.isEmpty && waited >= 8 { break }
+        }
+        tr.stop()
+
+        for (text, t) in box.finals { print("INFO: final at \(String(format: "%.1f", t))s: \(text)") }
+        print("INFO: partial updates seen: \(box.partials)")
+        if let fatal = box.fatal {
+            print("FAIL: SpeechAnalyzer engine reported a terminal error: \(fatal)")
+            fflush(stdout)
+            exit(1)
+        }
+        let joined = box.finals.map { $0.0.lowercased() }.joined(separator: " ")
+        let words = ["reviewed", "numbers", "comfortable", "support", "tier"]
+        let hits = words.filter { joined.contains($0) }
+        let ok = !box.finals.isEmpty && !hits.isEmpty
+        print(ok
+            ? "PASS: speech analyzer transcribed controlled speech on-device without Dictation (\(box.finals.count) finals, matched \(hits.joined(separator: ", ")))"
+            : "FAIL: no recognizable finals from the SpeechAnalyzer engine (finals=\(box.finals.count), partials=\(box.partials))")
+        fflush(stdout)
+        exit(ok ? 0 : 1)
     }
 
     private static func describe(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {

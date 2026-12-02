@@ -207,6 +207,15 @@ jobs:
           echo "retranscribe-test exit=$rc"
           exit $rc
 
+      - name: Live speech path via SpeechAnalyzer engine (SKIP on pre-26 runners)
+        id: analyzer
+        continue-on-error: true
+        run: |
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --analyzer-test "$RUNNER_TEMP/voices/b1.wav" 2>&1 | tee analyzer.log || rc=$?
+          echo "analyzer-test exit=$rc"
+          exit $rc
+
       - name: Install Ollama (free local summary engine)
         id: ollama
         continue-on-error: true
@@ -272,6 +281,7 @@ jobs:
           check summary "${{ steps.summary.outcome }}"
           check ask "${{ steps.ask.outcome }}"
           check retranscribe "${{ steps.retranscribe.outcome }}"
+          check analyzer "${{ steps.analyzer.outcome }}"
           check calendar "${{ steps.calendar.outcome }}"
           check dbkey "${{ steps.dbkey.outcome }}"
           if [ -n "$failed" ]; then
@@ -288,8 +298,86 @@ jobs:
           if-no-files-found: warn
           path: |
             selftest.log
+            analyzer.log
             ${{ runner.temp }}/ui-list.png
             ${{ runner.temp }}/ui-detail.png
             ${{ runner.temp }}/ui-popover.png
             ${{ runner.temp }}/ui-transcribe.png
             ${{ runner.temp }}/voices/diar.json
+
+  # The runners ship with Siri/Dictation DISABLED, which is exactly Phil's
+  # scenario. A PASS here proves the SpeechAnalyzer engine transcribes live and
+  # re-transcribes saved audio with Dictation off. Pre-26 runners can only SKIP
+  # this engine, so this job is the real coverage for it.
+  analyzer26:
+    name: SpeechAnalyzer engine on macOS 26 (Dictation OFF, Phil's scenario)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CedarNotes.app
+        run: bash build.sh
+
+      - name: Controlled speech wav from the Mac's own voice
+        run: |
+          T="$RUNNER_TEMP/voices"; mkdir -p "$T"
+          say -o "$T/b1.aiff" "Thanks. I reviewed the numbers yesterday and I am comfortable with the mid tier as long as support is included."
+          afconvert -f WAVE -d LEI16@16000 "$T/b1.aiff" "$T/b1.wav"
+
+      - name: Live SpeechAnalyzer path transcribes with Dictation disabled
+        run: |
+          cat > /tmp/click_allow.scpt <<'AS'
+          tell application "System Events"
+            repeat with p in (every process)
+              try
+                repeat with w in (every window of p)
+                  set winName to name of w
+                  set allText to ""
+                  try
+                    set allText to (name of every static text of w) as text
+                  end try
+                  if winName contains "Speech" or allText contains "Speech" then
+                    repeat with b in (every button of w)
+                      if name of b is "Allow" then
+                        click b
+                        return "clicked-allow in " & (name of p)
+                      end if
+                    end repeat
+                    repeat with b in (every button of w)
+                      set bn to name of b
+                      if bn contains "Allow" and bn does not contain "Don" then
+                        click b
+                        return "clicked-fallback in " & (name of p)
+                      end if
+                    end repeat
+                    return "saw-prompt-no-allow in " & (name of p)
+                  end if
+                end repeat
+              end try
+            end repeat
+            return "none"
+          end tell
+          AS
+          export CEDARNOTES_DB_DIR="$RUNNER_TEMP/analyzer-db"
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --analyzer-test "$RUNNER_TEMP/voices/b1.wav" > analyzer.log 2>&1 &
+          APP_PID=$!
+          for i in $(seq 1 30); do
+            kill -0 $APP_PID 2>/dev/null || break
+            result=$(osascript /tmp/click_allow.scpt 2>&1)
+            echo "poll $i: $result"
+            case "$result" in clicked*) break;; esac
+            sleep 2
+          done
+          rc=0
+          wait $APP_PID || rc=$?
+          cat analyzer.log
+          echo "analyzer-test exit=$rc"
+          grep -q "PASS: speech analyzer transcribed controlled speech" analyzer.log
+
+      - name: Saved-audio re-transcribe through SpeechAnalyzer (no Dictation)
+        run: |
+          export CEDARNOTES_DB_DIR="$RUNNER_TEMP/analyzer-db2"
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --retranscribe-test "$RUNNER_TEMP/voices/b1.wav" 2>&1 | tee retrans26.log || rc=$?
+          echo "retranscribe-test exit=$rc"
+          grep -q "PASS: offline re-transcribe wrote timestamped segments" retrans26.log

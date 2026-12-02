@@ -27,6 +27,8 @@ final class ChannelTranscriber {
     /// on-device by design (Phil's decision): no server fallback exists. Called
     /// once, then this channel stops listening.
     var onFatalError: (String) -> Void = { _ in }
+    /// Progress worth showing in the window. Unused by this engine.
+    var onStatus: (String) -> Void = { _ in }
     private var currentRequiresOnDevice = false
     private var callbackCount = 0
 
@@ -144,3 +146,5 @@ final class ChannelTranscriber {
         request = nil
     }
 }
+
+extension ChannelTranscriber: LiveChannelTranscribing {}

@@ -42,8 +42,8 @@ final class AppState: ObservableObject {
     private let converter = PCMConverter()
     private var systemAudio: SystemAudioCapture?
     private var mic: MicCapture?
-    private var youTranscriber: ChannelTranscriber?
-    private var othersTranscriber: ChannelTranscriber?
+    private var youTranscriber: (any LiveChannelTranscribing)?
+    private var othersTranscriber: (any LiveChannelTranscribing)?
     private var manualSession = false
     private var detectorTimer: Timer?
     private var candidateStreak = 0
@@ -224,8 +224,26 @@ final class AppState: ObservableObject {
 
             let sys = SystemAudioCapture(converter: converter)
             let micCap = MicCapture(converter: converter)
-            let youT = ChannelTranscriber(channel: .you)
-            let othersT = ChannelTranscriber(channel: .others)
+            // Engine choice: SpeechAnalyzer (macOS 26+) manages its own on-device
+            // model and does NOT need the Dictation system setting (Phil's
+            // requirement, 2026-12-02). Older macOS falls back to the classic
+            // on-device recognizer, which does need Dictation. Both on-device only.
+            let youT: any LiveChannelTranscribing
+            let othersT: any LiveChannelTranscribing
+            var usingAnalyzer = false
+            if #available(macOS 26.0, *), AnalyzerChannelTranscriber.isEngineAvailable {
+                NSLog("CedarNotes: live engine = SpeechAnalyzer (on-device, no Dictation setting needed)")
+                youT = AnalyzerChannelTranscriber(channel: .you)
+                othersT = AnalyzerChannelTranscriber(channel: .others)
+                usingAnalyzer = true
+            } else {
+                NSLog("CedarNotes: live engine = SFSpeechRecognizer (on-device, needs Dictation)")
+                youT = ChannelTranscriber(channel: .you)
+                othersT = ChannelTranscriber(channel: .others)
+            }
+            youT.onStatus = { [weak self] msg in
+                Task { @MainActor in self?.statusLine = msg }
+            }
             youT.onFatalError = { [weak self] msg in
                 Task { @MainActor in self?.statusLine = msg }
             }
@@ -287,7 +305,9 @@ final class AppState: ObservableObject {
                 if case let .recording(id, _, _) = self.recording, id == meetingId,
                    self.liveYou.isEmpty, self.liveOthers.isEmpty,
                    Database.shared.segments(meetingId: meetingId).isEmpty {
-                    self.statusLine = "Nothing has been transcribed yet. Check that Dictation is on (System Settings > General > Keyboard > Dictation). Audio is still being saved."
+                    self.statusLine = usingAnalyzer
+                        ? "Nothing has been transcribed yet. If this is the first recording, the on-device speech model may still be downloading. Audio is still being saved."
+                        : "Nothing has been transcribed yet. Check that Dictation is on (System Settings > General > Keyboard > Dictation). Audio is still being saved."
                 }
             }
         }
