@@ -849,12 +849,17 @@ enum SelfTest {
         let meetingId = Database.shared.createMeeting(appName: "Test", title: "Re-transcribe test")
         final class OutcomeBox: @unchecked Sendable { var outcome: OfflineTranscriber.Outcome? }
         let box = OutcomeBox()
-        let done = DispatchSemaphore(value: 0)
         Task {
             box.outcome = await OfflineTranscriber.transcribe(meetingId: meetingId, audioURL: URL(fileURLWithPath: path))
-            done.signal()
         }
-        if done.wait(timeout: .now() + 300) == .timedOut {
+        // Spin the main run loop while waiting: the classic recognizer's
+        // callbacks need it (a blocking semaphore wait starved them and the
+        // test timed out twice - the live transcribe test, which spins, passes).
+        let deadline = Date().addingTimeInterval(300)
+        while box.outcome == nil && Date() < deadline {
+            spinMainRunLoop(0.5)
+        }
+        if box.outcome == nil {
             print("BLOCKED: offline re-transcribe timed out after 300s")
             exit(2)
         }
