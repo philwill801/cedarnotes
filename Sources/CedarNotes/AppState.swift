@@ -36,6 +36,8 @@ final class AppState: ObservableObject {
     @Published var calendarStatus: String = ""
     /// Why the last manual Summarize produced nothing, by meeting id.
     /// Result of the in-app speaker-detection setup (empty = idle).
+    /// Plain-language result of automatic speaker naming, per meeting.
+    @Published var speakerTagNotice: [Int64: String] = [:]
     @Published var speakerSetupStatus: String = ""
     @Published var summaryErrors: [Int64: String] = [:]
     /// Window selection lives here so the menu bar and record-start can drive it.
@@ -50,6 +52,7 @@ final class AppState: ObservableObject {
     private var othersTranscriber: (any LiveChannelTranscribing)?
     private var manualSession = false
     private var detectorTimer: Timer?
+    private var speakerTagger: SpeakerTagger?
     private var candidateStreak = 0
     private var silenceStreak = 0
     private var permissionsChecked = false
@@ -303,6 +306,11 @@ final class AppState: ObservableObject {
             self.youTranscriber = youT
             self.othersTranscriber = othersT
             recording = .recording(meetingId: meetingId, startedAt: startedAt, appName: appName)
+            // Real participant names from Zoom / Meet / Teams (Accessibility API).
+            if !SpeakerTagger.trusted { SpeakerTagger.requestAccess() }
+            let tagger = SpeakerTagger(start: startedAt)
+            tagger.begin()
+            self.speakerTagger = tagger
             statusLine = manual ? "Recording (manual)" : "Recording \(appName)"
             reloadMeetings()
             selectedMeetingId = meetingId  // bring the live transcript to the front
@@ -329,6 +337,9 @@ final class AppState: ObservableObject {
         recording = .idle
         statusLine = "Finishing up…"
 
+        let tagger = speakerTagger
+        speakerTagger = nil
+        tagger?.end()
         let sys = systemAudio
         let micCap = mic
         let youT = youTranscriber
@@ -358,17 +369,17 @@ final class AppState: ObservableObject {
                 NSLog("CedarNotes: WARNING recording \(wavURL.lastPathComponent) could not be encrypted; plaintext kept at \(wavURL.path)")
                 statusLine = "WARNING: this recording could not be encrypted. The UNENCRYPTED audio was kept at \(wavURL.path) so you don't lose it. Delete it there or quit and relaunch CedarNotes."
                 reloadMeetings()
-                await postProcess(meetingId: meetingId)
+                await postProcess(meetingId: meetingId, tagger: tagger)
                 return
             }
             reloadMeetings()
             statusLine = ""
-            await postProcess(meetingId: meetingId)
+            await postProcess(meetingId: meetingId, tagger: tagger)
         }
     }
 
     /// Summary + speaker split after a meeting ends.
-    func postProcess(meetingId: Int64) async {
+    func postProcess(meetingId: Int64, tagger: SpeakerTagger? = nil) async {
         workingOnMeeting.insert(meetingId)
         defer {
             workingOnMeeting.remove(meetingId)
@@ -389,6 +400,24 @@ final class AppState: ObservableObject {
                     NSLog("CedarNotes: speaker split failed: \(error.localizedDescription)")
                 }
             }
+        }
+
+        // Real names from the meeting app (Zoom / Meet / Teams), when readable.
+        if let tagger {
+            let tagged = SpeakerNaming.apply(meetingId: meetingId, samples: tagger.samples, participants: tagger.participants)
+            NSLog("CedarNotes: speaker tags: app=%@ polls=%d samples=%d participants=%d renamed=%@ unresolved=%@ trusted=%d",
+                  tagger.appSeen, tagger.polls, tagger.samples.count, tagger.participants.count,
+                  "\(tagged.renamed)", "\(tagged.unresolved)", SpeakerTagger.trusted ? 1 : 0)
+            if !SpeakerTagger.trusted {
+                speakerTagNotice[meetingId] = "Names off: turn on CedarNotes in System Settings > Privacy & Security > Accessibility to name speakers from Zoom, Meet or Teams."
+            } else if tagger.appSeen.isEmpty {
+                speakerTagNotice[meetingId] = "No Zoom, Meet or Teams participant list was readable during this call, so remote speakers aren't named (Zoom/Teams need their desktop app; Meet needs Chrome)."
+            } else if !tagged.unresolved.isEmpty {
+                speakerTagNotice[meetingId] = "Couldn't tell who said some parts (\(tagged.unresolved.joined(separator: ", "))). Click a label to name it."
+            } else {
+                speakerTagNotice[meetingId] = nil
+            }
+            reloadMeetings()
         }
 
         // Summary

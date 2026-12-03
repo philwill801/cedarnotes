@@ -251,6 +251,15 @@ jobs:
           echo "ask-test exit=$rc"
           exit $rc
 
+      - name: Speaker naming (AX tile parsing for Zoom/Meet/Teams shapes, relabel planner)
+        id: speakertags
+        continue-on-error: true
+        run: |
+          rc=0
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --speaker-tag-test || rc=$?
+          echo "speaker-tag-test exit=$rc"
+          exit $rc
+
       - name: Calendar service (PKCE, OAuth URL, loopback parse, Keychain, event parsing)
         id: calendar
         continue-on-error: true
@@ -289,6 +298,7 @@ jobs:
           check retranscribe "${{ steps.retranscribe.outcome }}"
           check analyzer "${{ steps.analyzer.outcome }}"
           check calendar "${{ steps.calendar.outcome }}"
+          check speakertags "${{ steps.speakertags.outcome }}"
           check dbkey "${{ steps.dbkey.outcome }}"
           if [ -n "$failed" ]; then
             echo "::error::FAILED STEPS:$failed"

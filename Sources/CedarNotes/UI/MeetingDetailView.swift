@@ -191,6 +191,10 @@ struct MeetingDetailView: View {
                 .frame(width: 24)
             }
 
+            if let note = state.speakerTagNotice[meeting.id] {
+                Text(note).font(.caption).foregroundStyle(.orange)
+            }
+
             if meeting.status != "recording", !SpeakerSplitter.isReady(), segments.contains(where: { $0.channel == "Others" }) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {

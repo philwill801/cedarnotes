@@ -22,6 +22,7 @@ enum SelfTest {
     static var analyzerTestInvoked: Bool { CommandLine.arguments.contains("--analyzer-test") }
     static var captureTestInvoked: Bool { CommandLine.arguments.contains("--capture-test") }
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
+    static var speakerTagTestInvoked: Bool { CommandLine.arguments.contains("--speaker-tag-test") }
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
@@ -488,6 +489,80 @@ enum SelfTest {
         try? FileManager.default.removeItem(atPath: dir)
         print(failures == 0 ? "DBKEY-TEST: ALL CHECKS PASSED" : "DBKEY-TEST: \(failures) FAILURES")
         fflush(stdout)
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: - --speaker-tag-test
+
+    /// Offline proof of the speaker-naming logic: synthetic accessibility trees
+    /// shaped like Zoom, Meet and Teams tiles, and the relabel planner over
+    /// synthetic transcripts. Reading the real apps is verified by the user.
+    static func runSpeakerTagTest() -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+        // Zoom-style: tile descriptions.
+        let zoom: [AXNodeInfo] = [
+            .init(texts: ["Zoom Meeting"], parent: nil),
+            .init(texts: ["Mute"], parent: 0),
+            .init(texts: ["Dana Reyes, Computer audio unmuted, Video on, Speaking"], parent: 0),
+            .init(texts: ["Marcus Lee, Computer audio muted, Video off"], parent: 0),
+            .init(texts: ["Phil Williams (Me), Computer audio unmuted"], parent: 0),
+        ]
+        let z = SpeakerTagParser.parse(zoom)
+        check("zoom participants", z.participants == ["Dana Reyes", "Marcus Lee"], "\(z.participants)")
+        check("zoom active speaker", z.active == ["Dana Reyes"], "\(z.active)")
+        check("zoom self excluded", z.selfName == "Phil Williams" && !z.participants.contains("Phil Williams"), "\(z.selfName ?? "nil")")
+        // Meet-style: separate speaking indicator node next to the name.
+        let meet: [AXNodeInfo] = [
+            .init(texts: [], parent: nil),
+            .init(texts: [], parent: 0),
+            .init(texts: ["Priya Shah"], parent: 1),
+            .init(texts: ["Priya Shah is speaking"], parent: 1),
+            .init(texts: [], parent: 0),
+            .init(texts: ["Tom O'Neil"], parent: 4),
+            .init(texts: ["Present now"], parent: 0),
+            .init(texts: ["Leave call"], parent: 0),
+        ]
+        let m = SpeakerTagParser.parse(meet)
+        check("meet active speaker", m.active == ["Priya Shah"], "\(m.active)")
+        check("controls are not names", !m.participants.contains("Present now") && !m.participants.contains("Leave call"), "\(m.participants)")
+        // Teams-style: roster plus speaking text.
+        let teams: [AXNodeInfo] = [
+            .init(texts: ["Ana Costa, Muted"], parent: nil),
+            .init(texts: ["Ben Ito, Unmuted, Speaking"], parent: nil),
+        ]
+        let t = SpeakerTagParser.parse(teams)
+        check("teams active speaker", t.active == ["Ben Ito"] && t.participants.count == 2, "\(t)")
+        check("nothing readable gives empty", SpeakerTagParser.parse([.init(texts: ["Mute"], parent: nil)]).participants.isEmpty)
+
+        // Planner: mixed Others stream.
+        func seg(_ id: Int64, _ t: Double, _ ch: String) -> Segment { Segment(id: id, meetingId: 1, t: t, channel: ch, text: "x") }
+        func samples(_ from: Double, _ to: Double, _ name: String) -> [SpeakerSample] {
+            stride(from: from, to: to, by: 0.6).map { SpeakerSample(t: $0, active: [name]) }
+        }
+        let segs = [seg(1, 0, "Others"), seg(2, 10, "You"), seg(3, 20, "Others"), seg(4, 40, "Others")]
+        let smp = samples(0, 9, "Dana Reyes") + samples(20, 38, "Marcus Lee")
+        let p = SpeakerNaming.plan(segments: segs, samples: smp, participants: ["Dana Reyes", "Marcus Lee"])
+        check("others rows named by active speaker", p.segmentLabels[1] == "Dana Reyes" && p.segmentLabels[3] == "Marcus Lee", "\(p.segmentLabels)")
+        check("you row untouched", p.segmentLabels[2] == nil)
+        check("row with no evidence left alone", p.segmentLabels[4] == nil && p.outcome.unresolved == ["Others"], "\(p.outcome)")
+        // Planner: diarized clusters, majority vote, one name each.
+        let d = [seg(1, 0, "Speaker 1"), seg(2, 10, "Speaker 2"), seg(3, 20, "Speaker 1"), seg(4, 30, "Speaker 3")]
+        let dsmp = samples(0, 9, "Dana Reyes") + samples(10, 19, "Marcus Lee") + samples(20, 29, "Dana Reyes") + samples(30, 31, "Marcus Lee")
+        let pd = SpeakerNaming.plan(segments: d, samples: dsmp, participants: ["Dana Reyes", "Marcus Lee", "Zed"])
+        check("clusters named by majority", pd.outcome.renamed["Speaker 1"] == "Dana Reyes" && pd.outcome.renamed["Speaker 2"] == "Marcus Lee", "\(pd.outcome)")
+        check("weak cluster stays unnamed", pd.outcome.renamed["Speaker 3"] == nil && pd.outcome.unresolved == ["Speaker 3"], "\(pd.outcome)")
+        // Single other participant: everything remote is them.
+        let one = SpeakerNaming.plan(segments: segs, samples: [], participants: ["Dana Reyes"])
+        check("one other participant", one.segmentLabels[1] == "Dana Reyes" && one.segmentLabels[4] == "Dana Reyes" && one.segmentLabels[2] == nil)
+        // Overlap: two speakers at once is not counted as evidence.
+        let ov = SpeakerNaming.plan(segments: [seg(1, 0, "Others")], samples: (0..<10).map { SpeakerSample(t: Double($0), active: ["A", "B"]) }, participants: ["A", "B"])
+        check("simultaneous speakers not guessed", ov.segmentLabels.isEmpty)
+        // Database round trip.
+        print("failures=\(failures)")
         exit(failures == 0 ? 0 : 1)
     }
 
