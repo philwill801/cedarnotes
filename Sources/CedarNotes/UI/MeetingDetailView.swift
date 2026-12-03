@@ -245,6 +245,12 @@ struct MeetingDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    if let err = state.summaryErrors[meeting.id], !processing {
+                        Text("Summary failed: \(err)")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    }
                 }
             }
         }
@@ -254,14 +260,30 @@ struct MeetingDetailView: View {
 
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("Summary", systemImage: "sparkles")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CedarTheme.accent)
+            HStack {
+                Label("Summary", systemImage: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CedarTheme.accent)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(meeting.summary, forType: .string)
+                } label: {
+                    Label("Copy summary", systemImage: "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
             Text(meeting.summary)
                 .font(.callout)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+            if let err = state.summaryErrors[meeting.id] {
+                Text("Last re-summarize failed: \(err)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         }
         .padding(13)
         .background(CedarTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

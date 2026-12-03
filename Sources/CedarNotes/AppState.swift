@@ -34,6 +34,8 @@ final class AppState: ObservableObject {
 
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
     @Published var calendarStatus: String = ""
+    /// Why the last manual Summarize produced nothing, by meeting id.
+    @Published var summaryErrors: [Int64: String] = [:]
     /// Window selection lives here so the menu bar and record-start can drive it.
     @Published var selectedMeetingId: Int64?
     /// Mid-call Q&A, per meeting id (in memory this version).
@@ -407,8 +409,13 @@ final class AppState: ObservableObject {
                 reloadMeetings()
             }
             let transcript = Database.shared.transcript(meetingId: meetingId)
-            if case let .text(summary) = await Summarizer.summarize(transcript: transcript) {
+            switch await Summarizer.summarize(transcript: transcript) {
+            case .text(let summary):
+                summaryErrors[meetingId] = nil
                 Database.shared.setSummary(meetingId: meetingId, summary: summary)
+            case .unavailable(let reason):
+                NSLog("CedarNotes: manual summary unavailable: \(reason)")
+                summaryErrors[meetingId] = reason
             }
         }
     }
