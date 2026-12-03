@@ -193,14 +193,63 @@ enum OfflineTranscriber {
                 NSLog("CedarNotes: SpeechAnalyzer file results stream ended: %@", error.localizedDescription)
             }
         case .dictation(let d, _):
+            // The dictation module (the fallback when SpeechTranscriber's new
+            // model is not offered on this hardware, e.g. CI VMs) can finalize
+            // a whole file as ONE result whose range starts at 0, which would
+            // write every meeting row at t=0. Its preset (timeIndexedLong-
+            // Dictation) attaches a per-word audioTimeRange attribute, so
+            // build utterance rows from those word ranges instead: real,
+            // audio-anchored timestamps. Dedupe by word start in case a final
+            // repeats earlier text.
+            var words: [TimeInterval: (end: TimeInterval, text: String)] = [:]
             do {
                 for try await r in d.results where r.isFinal {
-                    if let row = row(r.text, r.range) { rows.append(row) }
+                    for run in r.text.runs {
+                        guard let range = run.audioTimeRange else { continue }
+                        let start = CMTimeGetSeconds(range.start)
+                        let end = CMTimeGetSeconds(range.end)
+                        guard start.isFinite, start >= 0, end.isFinite, end >= start else { continue }
+                        let word = String(r.text[run.range].characters)
+                        if words[start] == nil { words[start] = (end, word) }
+                    }
                 }
             } catch {
                 NSLog("CedarNotes: SpeechAnalyzer file results stream ended: %@", error.localizedDescription)
             }
+            rows = chunkTimedWords(words.sorted { $0.key < $1.key }.map { (start: $0.key, end: $0.value.end, text: $0.value.text) })
+            if rows.isEmpty {
+                NSLog("CedarNotes: dictation module gave no word time ranges; no rows written")
+            }
         }
+        return rows
+    }
+
+    /// Group time-anchored words into utterance rows, same rules as chunk()
+    /// for the classic recognizer: a new row on a pause over 1.2s, once a row
+    /// spans more than 8 seconds of audio, or once it passes ~400 characters.
+    @available(macOS 26.0, *)
+    private static func chunkTimedWords(_ words: [(start: TimeInterval, end: TimeInterval, text: String)]) -> [(text: String, t: TimeInterval)] {
+        var rows: [(text: String, t: TimeInterval)] = []
+        var current = ""
+        var currentStart: TimeInterval = 0
+        var lastEnd: TimeInterval = 0
+        for w in words {
+            let word = w.text
+            if current.isEmpty {
+                current = word
+                currentStart = w.start
+            } else if w.start - lastEnd > 1.2 || w.start - currentStart > 8.0 || current.count > 400 {
+                rows.append((current.trimmingCharacters(in: .whitespacesAndNewlines), currentStart))
+                current = word
+                currentStart = w.start
+            } else {
+                let isPunct = word.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+                current += (word.hasPrefix(" ") || isPunct) ? word : " " + word
+            }
+            lastEnd = w.end
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { rows.append((tail, currentStart)) }
         return rows
     }
 #else
