@@ -96,6 +96,30 @@ final class SpeakerSplitter {
         return windows.min(by: { abs(($0.start + $0.end) / 2 - t) < abs(($1.start + $1.end) / 2 - t) })
     }
 
+    /// Runs the bundled setup script (private venv + two free models).
+    static func runSetup() async -> (ok: Bool, message: String) {
+        guard let script = Bundle.main.resourceURL?.appendingPathComponent("setup-diarization.sh"),
+              FileManager.default.fileExists(atPath: script.path) else {
+            return (false, "setup script missing from the app")
+        }
+        return await withCheckedContinuation { cont in
+            DispatchQueue.global().async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                p.arguments = [script.path]
+                let pipe = Pipe()
+                p.standardOutput = pipe
+                p.standardError = pipe
+                do { try p.run() } catch { cont.resume(returning: (false, error.localizedDescription)); return }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                let tail = (String(data: data, encoding: .utf8) ?? "").split(separator: "\n").suffix(2).joined(separator: " ")
+                if p.terminationStatus == 0 && isReady() { cont.resume(returning: (true, "")) }
+                else { cont.resume(returning: (false, tail.isEmpty ? "setup exited with \(p.terminationStatus)" : tail)) }
+            }
+        }
+    }
+
     private static func helperURL() -> URL? {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("diarize.py"),
            FileManager.default.fileExists(atPath: bundled.path) {

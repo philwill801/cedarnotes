@@ -35,6 +35,8 @@ final class AppState: ObservableObject {
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
     @Published var calendarStatus: String = ""
     /// Why the last manual Summarize produced nothing, by meeting id.
+    /// Result of the in-app speaker-detection setup (empty = idle).
+    @Published var speakerSetupStatus: String = ""
     @Published var summaryErrors: [Int64: String] = [:]
     /// Window selection lives here so the menu bar and record-start can drive it.
     @Published var selectedMeetingId: Int64?
@@ -222,6 +224,10 @@ final class AppState: ObservableObject {
             let title = MeetingTitle.make(appName: appName)
             let meetingId = Database.shared.createMeeting(appName: appName, title: title)
             let startedAt = Date()
+            // Remember who was invited so speaker names can be suggested later.
+            if let event = CalendarMonitor.shared.actionableEvent(recordingTitle: nil), !event.attendees.isEmpty {
+                UserDefaults.standard.set(event.attendees, forKey: "cedarnotes.attendees.\(meetingId)")
+            }
             let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
 
             let sys = SystemAudioCapture(converter: converter)
@@ -393,6 +399,7 @@ final class AppState: ObservableObject {
             Database.shared.setSummary(meetingId: meetingId, summary: summary)
         case .unavailable(let reason):
             NSLog("CedarNotes: summary unavailable: \(reason)")
+            summaryErrors[meetingId] = reason
             Database.shared.setSummary(meetingId: meetingId, summary: "")
         }
 
@@ -416,6 +423,26 @@ final class AppState: ObservableObject {
             case .unavailable(let reason):
                 NSLog("CedarNotes: manual summary unavailable: \(reason)")
                 summaryErrors[meetingId] = reason
+            }
+        }
+    }
+
+    func attendeeSuggestions(meetingId: Int64) -> [String] {
+        UserDefaults.standard.stringArray(forKey: "cedarnotes.attendees.\(meetingId)") ?? []
+    }
+
+    /// One-time download of the free on-device speaker-detection models, run
+    /// from the app so nobody needs Terminal. Then splits this meeting.
+    func setUpSpeakerDetection(thenSplit meetingId: Int64) {
+        guard speakerSetupStatus.isEmpty || speakerSetupStatus.hasPrefix("Failed") else { return }
+        speakerSetupStatus = "Setting up speaker detection (downloads about 100 MB, a few minutes)…"
+        Task {
+            let result = await SpeakerSplitter.runSetup()
+            if result.ok {
+                speakerSetupStatus = ""
+                splitSpeakers(meetingId: meetingId)
+            } else {
+                speakerSetupStatus = "Failed: \(result.message)"
             }
         }
     }

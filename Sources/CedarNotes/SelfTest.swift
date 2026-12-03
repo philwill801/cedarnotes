@@ -552,7 +552,7 @@ enum SelfTest {
         // Event parsing + join-link detection on a fixture response.
         let fixture = """
         {"items":[
-          {"id":"e1","summary":"Alpine Ventures sync","start":{"dateTime":"2026-12-01T16:00:00-07:00"},"end":{"dateTime":"2026-12-01T16:30:00-07:00"},"hangoutLink":"https://meet.google.com/abc-defg-hij"},
+          {"id":"e1","summary":"Alpine Ventures sync","start":{"dateTime":"2026-12-01T16:00:00-07:00"},"end":{"dateTime":"2026-12-01T16:30:00-07:00"},"hangoutLink":"https://meet.google.com/abc-defg-hij","attendees":[{"email":"phil@x.com","self":true},{"email":"dana.reyes@alpine.com"},{"email":"b@z.com","displayName":"Sam Ortiz"},{"email":"room1@r.com","resource":true}]},
           {"id":"e2","summary":"Board prep","start":{"dateTime":"2026-12-01T17:00:00-07:00"},"end":{"dateTime":"2026-12-01T17:45:00-07:00"},"location":"https://cedarbench.zoom.us/j/123456789?pwd=x"},
           {"id":"e3","summary":"Focus block","start":{"dateTime":"2026-12-01T18:00:00-07:00"},"end":{"dateTime":"2026-12-01T19:00:00-07:00"}},
           {"id":"e4","summary":"Holiday","start":{"date":"2026-12-25"},"end":{"date":"2026-12-26"}}
@@ -564,6 +564,7 @@ enum SelfTest {
             check("events: Meet link detected", events.first { $0.id == "e1" }?.joinURL?.absoluteString == "https://meet.google.com/abc-defg-hij")
             let zoom = events.first { $0.id == "e2" }?.joinURL?.absoluteString ?? ""
             check("events: Zoom link detected in location", zoom.hasPrefix("https://cedarbench.zoom.us/j/123456789"), zoom)
+            check("events: attendee names (self and rooms excluded, email tidied)", events.first { $0.id == "e1" }?.attendees == ["Dana Reyes", "Sam Ortiz"], "\(events.first { $0.id == "e1" }?.attendees ?? [])")
             check("events: no-link event has nil joinURL", events.first { $0.id == "e3" }?.joinURL == nil)
             check("events: titles and times kept",
                   events.first { $0.id == "e1" }?.title == "Alpine Ventures sync"

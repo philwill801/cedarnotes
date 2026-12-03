@@ -93,6 +93,16 @@ struct MeetingDetailView: View {
                 renameFrom = nil
                 renameTo = ""
             }
+            ForEach(Array(state.attendeeSuggestions(meetingId: meeting.id).prefix(6)), id: \.self) { name in
+                Button("Use \(name)") {
+                    if let from = renameFrom {
+                        state.renameSpeaker(meetingId: meeting.id, from: from, to: name)
+                        reload()
+                    }
+                    renameFrom = nil
+                    renameTo = ""
+                }
+            }
             Button("Cancel", role: .cancel) {
                 renameFrom = nil
                 renameTo = ""
@@ -179,6 +189,22 @@ struct MeetingDetailView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 24)
+            }
+
+            if meeting.status != "recording", !SpeakerSplitter.isReady(), segments.contains(where: { $0.channel == "Others" }) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Button("Set up speaker detection") { state.setUpSpeakerDetection(thenSplit: meeting.id) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(!state.speakerSetupStatus.isEmpty && !state.speakerSetupStatus.hasPrefix("Failed"))
+                        Text("Everyone else on the call shows as \"Others\" until this is set up. Free, runs on this Mac.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !state.speakerSetupStatus.isEmpty {
+                        Text(state.speakerSetupStatus).font(.caption)
+                            .foregroundStyle(state.speakerSetupStatus.hasPrefix("Failed") ? .red : .secondary)
+                    }
+                }
             }
 
             if !speakers.isEmpty {

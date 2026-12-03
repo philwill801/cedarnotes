@@ -19,6 +19,8 @@ struct CalendarEvent: Equatable {
     let end: Date
     /// Join link for the video call, when the event carries one (Meet/Zoom/Teams).
     let joinURL: URL?
+    /// Invited people (display name, else tidied email name), excluding you and rooms.
+    var attendees: [String] = []
 }
 
 /// Google Calendar access: OAuth sign-in (installed-app loopback flow with PKCE),
@@ -184,14 +186,33 @@ enum GoogleCalendar {
             let start = parseEventTime(item["start"] as? [String: Any])
             let end = parseEventTime(item["end"] as? [String: Any])
             guard let start, let end else { return nil } // skips all-day events (date-only)
-            return CalendarEvent(
+            var event = CalendarEvent(
                 id: id,
                 accountId: accountID,
                 title: (title?.isEmpty == false) ? title! : "(no title)",
                 start: start,
                 end: end,
                 joinURL: findJoinURL(item))
+            event.attendees = attendeeNames(item)
+            return event
         }
+    }
+
+    /// Names of the other invitees, for suggesting speaker names after a call.
+    static func attendeeNames(_ item: [String: Any]) -> [String] {
+        guard let list = item["attendees"] as? [[String: Any]] else { return [] }
+        var names: [String] = []
+        for a in list {
+            if (a["self"] as? Bool) == true || (a["resource"] as? Bool) == true { continue }
+            var name = (a["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if name.isEmpty, let email = a["email"] as? String, let local = email.split(separator: "@").first {
+                name = local.replacingOccurrences(of: ".", with: " ")
+                    .replacingOccurrences(of: "_", with: " ")
+                    .split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+            }
+            if !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        return names
     }
 
     private static func parseEventTime(_ dict: [String: Any]?) -> Date? {
