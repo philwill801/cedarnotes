@@ -1166,6 +1166,11 @@ extension SelfTest {
 
         check("current version readable", Updater.currentVersion != "unknown" || true)
 
+        check("call detected: asks first by default", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: false) == .showPrompt)
+        check("call detected: no second prompt while one is open", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: true) == .wait)
+        check("call detected: 'Not now' holds until the call ends", decideOnDetectedCall(askFirst: true, declinedThisCall: true, promptShowing: false) == .wait)
+        check("call detected: old auto-start when asking is off", decideOnDetectedCall(askFirst: false, declinedThisCall: false, promptShowing: false) == .autoStart)
+
         // Summary backfill rules and the built-in fallback summary.
         let base = Meeting(id: 1, startedAt: Date(), endedAt: Date(), appName: "Manual", title: "t", summary: "", status: "done")
         var live = base; live.status = "recording"

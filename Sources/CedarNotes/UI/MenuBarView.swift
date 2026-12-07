@@ -75,6 +75,13 @@ struct MenuBarView: View {
                     .font(.caption)
                 Spacer()
             }
+            HStack {
+                Toggle("Ask before recording a detected call", isOn: $state.askBeforeRecording)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .disabled(!state.autoDetect)
+                Spacer()
+            }
 
 
             Divider().padding(.bottom, 6)

@@ -32,6 +32,13 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(autoDetect, forKey: "autoDetect") }
     }
 
+    /// Ask before recording a detected call (default on). Off = old auto-start.
+    @Published var askBeforeRecording: Bool {
+        didSet { UserDefaults.standard.set(askBeforeRecording, forKey: "askBeforeRecording") }
+    }
+    private var declinedThisCall = false
+    private var inactiveStreak = 0
+
     @Published var workingOnMeeting: Set<Int64> = [] // summarizing / splitting in progress
     @Published var calendarStatus: String = ""
     /// Why the last manual Summarize produced nothing, by meeting id.
@@ -59,6 +66,7 @@ final class AppState: ObservableObject {
 
     private init() {
         autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
+        askBeforeRecording = UserDefaults.standard.object(forKey: "askBeforeRecording") as? Bool ?? true
         statusLine = "Starting…"
         startDetector()
         // Heavy startup work (Keychain + SQLCipher open) runs off the main
@@ -670,15 +678,43 @@ final class AppState: ObservableObject {
             if detection.active {
                 candidateStreak += 1
                 silenceStreak = 0
-                // ~10 seconds of sustained call activity before auto-starting.
+                inactiveStreak = 0
+                // ~10 seconds of sustained call activity before acting.
                 if candidateStreak >= 2 {
-                    candidateStreak = 0
-                    startRecording(appName: detection.appName, manual: false)
+                    switch decideOnDetectedCall(askFirst: askBeforeRecording,
+                                                declinedThisCall: declinedThisCall,
+                                                promptShowing: StartPrompt.shared.isShowing) {
+                    case .autoStart:
+                        candidateStreak = 0
+                        startRecording(appName: detection.appName, manual: false)
+                    case .showPrompt:
+                        let app = detection.appName
+                        StartPrompt.shared.show(
+                            appName: app,
+                            onStart: { [weak self] in
+                                guard let self else { return }
+                                self.candidateStreak = 0
+                                self.startRecording(appName: app, manual: false)
+                            },
+                            onDecline: { [weak self] in self?.declinedThisCall = true }
+                        )
+                    case .wait:
+                        break
+                    }
                 }
             } else {
                 candidateStreak = 0
+                inactiveStreak += 1
+                // Call is over (about 15 seconds quiet): drop any open prompt and
+                // allow a prompt for the next call.
+                if inactiveStreak >= 3 {
+                    declinedThisCall = false
+                    StartPrompt.shared.close()
+                }
             }
         case .recording:
+            StartPrompt.shared.close()
+            declinedThisCall = false
             guard !manualSession else { return }
             if detection.active {
                 silenceStreak = 0
