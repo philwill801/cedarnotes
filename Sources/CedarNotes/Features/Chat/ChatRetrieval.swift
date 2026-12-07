@@ -79,8 +79,13 @@ enum ChatRetrieval {
             var score = 0.0
             for t in terms {
                 guard let f = tf[t], f > 0 else { continue }
-                let idf = log(1 + (n - Double(df[t] ?? 0) + 0.5) / (Double(df[t] ?? 0) + 0.5))
-                score += idf * Double(f) * (k1 + 1) / (Double(f) + k1 * (1 - b + b * Double(d.count) / avg))
+                let dft: Double = Double(df[t] ?? 0)
+                let idf: Double = log(1.0 + (n - dft + 0.5) / (dft + 0.5))
+                let ff: Double = Double(f)
+                let len: Double = Double(d.count) / avg
+                let norm: Double = ff + k1 * (1.0 - b + b * len)
+                let part: Double = idf * ff * (k1 + 1.0) / norm
+                score += part
             }
             if score > 0 { scored.append((passages[i], score)) }
         }
