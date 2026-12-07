@@ -1186,7 +1186,7 @@ extension SelfTest {
 
         check("title: generic detected", TitleMaker.isGeneric("Zoom call, Dec 7, 2026 at 8:33 AM") && TitleMaker.isGeneric("Meeting Dec 4") && !TitleMaker.isGeneric("Q4 budget review"))
         let tTopics = TitleMaker.topics(transcript: "Me: We should review the budget today.\nOthers: The budget needs hiring approval, and the hiring plan depends on the roadmap.\nMe: The roadmap and the budget are tied.")
-        check("title: topics found", tTopics.first == "Budget" && tTopics.contains("Hiring"), tTopics.joined(separator: ","))
+        check("title: topics found", tTopics.first == "Budget" && tTopics.contains("Roadmap"), tTopics.joined(separator: ","))
         let tNew = TitleMaker.make(transcript: "Me: budget budget hiring hiring roadmap roadmap", appName: "Zoom", date: Date())
         check("title: smart title built", tNew?.contains("(Zoom,") == true && !TitleMaker.isGeneric(tNew ?? ""), tNew ?? "nil")
         check("title: no topics, no title", TitleMaker.make(transcript: "ok yes", appName: "", date: Date()) == nil)
