@@ -18,7 +18,11 @@ fi
 echo "==> Building (this can take a couple of minutes the first time)"
 if [ "${CI:-}" = "true" ]; then
     # CI: universal binary so the artifact runs natively on Apple Silicon and Intel.
-    swift build -c release --arch arm64 --arch x86_64
+    if ! swift build -c release --arch arm64 --arch x86_64; then
+        echo "==> Build failed; re-running arm64 only to surface compiler errors"
+        swift build -c release --arch arm64 2>&1 | grep -E "error|warning: var|\.swift:[0-9]+" | grep -v sqlite3 | head -40 || true
+        exit 1
+    fi
     BIN=".build/apple/Products/Release/CedarNotes"
 else
     swift build -c release
