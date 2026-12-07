@@ -103,9 +103,12 @@ struct ContentView: View {
 
             Divider()
 
-            UpdateStrip()
+            PermissionStrip()
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
+            UpdateStrip()
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {

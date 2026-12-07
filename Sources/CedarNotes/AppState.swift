@@ -69,6 +69,7 @@ final class AppState: ObservableObject {
         askBeforeRecording = UserDefaults.standard.object(forKey: "askBeforeRecording") as? Bool ?? true
         statusLine = "Starting…"
         startDetector()
+        PermissionModel.shared.refresh()
         // Heavy startup work (Keychain + SQLCipher open) runs off the main
         // thread so first launch can never hang the UI; the window appears
         // immediately and the meeting list fills in when the database is ready.
@@ -688,6 +689,7 @@ final class AppState: ObservableObject {
                         candidateStreak = 0
                         startRecording(appName: detection.appName, manual: false)
                     case .showPrompt:
+                        PermissionModel.shared.refresh()
                         let app = detection.appName
                         StartPrompt.shared.show(
                             appName: app,

@@ -26,7 +26,7 @@ enum SelfTest {
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
     static var updaterTestInvoked: Bool { CommandLine.arguments.contains("--updater-test") }
 
-    private final class Box<T>: @unchecked Sendable { var value: T? }
+    final class Box<T>: @unchecked Sendable { var value: T? }
 
     private static func arg(after flag: String) -> String? {
         let args = CommandLine.arguments
@@ -1170,6 +1170,19 @@ extension SelfTest {
         check("call detected: no second prompt while one is open", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: true) == .wait)
         check("call detected: 'Not now' holds until the call ends", decideOnDetectedCall(askFirst: true, declinedThisCall: true, promptShowing: false) == .wait)
         check("call detected: old auto-start when asking is off", decideOnDetectedCall(askFirst: false, declinedThisCall: false, promptShowing: false) == .autoStart)
+
+        let permBox = Box<[PermissionItem]>()
+        let permSem = DispatchSemaphore(value: 0)
+        Task.detached { permBox.value = await PermissionCheck.run(); permSem.signal() }
+        _ = permSem.wait(timeout: .now() + 30)
+        let perms = permBox.value ?? []
+        check("permissions: checks all four", perms.map { $0.id } == ["screen", "mic", "speech", "access"])
+        check("permissions: every problem explains itself", perms.allSatisfy { $0.ok || !$0.detail.isEmpty })
+        check("permissions: reset commands cover all four",
+              PermissionCheck.resetArguments(["screen", "mic", "speech", "access"]).map { $0[1] }
+                == ["ScreenCapture", "Microphone", "SpeechRecognition", "Accessibility"]
+              && PermissionCheck.resetArguments(["mic"]).first == ["reset", "Microphone", "com.cedarnotes.app"])
+        check("permissions: settings links present", perms.allSatisfy { $0.settingsURL.hasPrefix("x-apple.systempreferences:") })
 
         // Summary backfill rules and the built-in fallback summary.
         let base = Meeting(id: 1, startedAt: Date(), endedAt: Date(), appName: "Manual", title: "t", summary: "", status: "done")

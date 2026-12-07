@@ -18,7 +18,7 @@ final class StartPrompt {
             decline: { [weak self] in self?.close(); onDecline() }
         )
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: 340, height: 116)
+        host.frame = NSRect(x: 0, y: 0, width: 340, height: 140)
         let p = NSPanel(contentRect: host.frame,
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
@@ -59,6 +59,7 @@ struct StartPromptView: View {
     let appName: String
     let start: () -> Void
     let decline: () -> Void
+    @ObservedObject var perms = PermissionModel.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -73,6 +74,15 @@ struct StartPromptView: View {
                 }
                 Spacer(minLength: 0)
             }
+            if !perms.problems.isEmpty {
+                Button {
+                    NSApp.activate(ignoringOtherApps: true)
+                    perms.fixAll()
+                } label: {
+                    Label("\(perms.problems.count) permission\(perms.problems.count == 1 ? "" : "s") not working. Fix now", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }.buttonStyle(.plain)
+            }
             HStack(spacing: 8) {
                 Button(action: start) {
                     Label("Start capturing", systemImage: "record.circle")
@@ -86,7 +96,7 @@ struct StartPromptView: View {
             .controlSize(.regular)
         }
         .padding(14)
-        .frame(width: 340, height: 116)
+        .frame(width: 340, height: 140)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
     }

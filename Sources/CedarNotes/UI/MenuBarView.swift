@@ -85,6 +85,8 @@ struct MenuBarView: View {
 
 
             Divider().padding(.bottom, 6)
+            PermissionStrip()
+                .padding(.bottom, 6)
             UpdateStrip()
                 .padding(.bottom, 8)
 
