@@ -6,7 +6,7 @@ import AppKit
 // local MCP and REST server. All user-configured, nothing leaves by default.
 
 enum ShareUI {
-    @MainActor static func save(_ data: Data, name: String) -> String {
+    static func save(_ data: Data, name: String) -> String {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
@@ -15,7 +15,7 @@ enum ShareUI {
         catch { return "Could not save: \(error.localizedDescription)" }
     }
 
-    @MainActor static func chooseFolder() -> URL? {
+    static func chooseFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

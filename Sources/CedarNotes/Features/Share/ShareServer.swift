@@ -18,7 +18,7 @@ struct ShareHTTPResponse {
     var contentType: String = "application/json"
     var body: Data
 
-    static func json(_ status: Int, _ object: Any) -> ShareHTTPResponse {
+    static func json(_ status: Int, _ object: [String: Any]) -> ShareHTTPResponse {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
         return ShareHTTPResponse(status: status, body: data)
     }
@@ -199,7 +199,7 @@ enum MCP {
         func text(_ s: String, error: Bool = false) -> [String: Any] {
             ["content": [["type": "text", "text": s]], "isError": error]
         }
-        func jsonText(_ o: Any) -> String {
+        func jsonText(_ o: [String: Any]) -> String {
             let d = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .prettyPrinted])) ?? Data("{}".utf8)
             return String(data: d, encoding: .utf8) ?? "{}"
         }
@@ -230,11 +230,11 @@ enum MCP {
         }
     }
 
-    static func rpcResult(_ id: Any?, _ result: Any) -> ShareHTTPResponse {
-        .json(200, ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": result])
+    static func rpcResult(_ id: Any?, _ result: [String: Any]) -> ShareHTTPResponse {
+        .json(200, ["jsonrpc": "2.0" as Any, "id": (id ?? NSNull()) as Any, "result": result as Any])
     }
     static func rpcError(_ id: Any?, _ code: Int, _ message: String) -> ShareHTTPResponse {
-        .json(200, ["jsonrpc": "2.0", "id": id ?? NSNull(), "error": ["code": code, "message": message] as [String: Any]])
+        .json(200, ["jsonrpc": "2.0" as Any, "id": (id ?? NSNull()) as Any, "error": ["code": code, "message": message] as [String: Any]])
     }
 }
 
