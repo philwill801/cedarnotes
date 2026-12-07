@@ -45,6 +45,7 @@ enum ShareSettings {
     static func set(_ v: Bool, _ key: String) { d.set(v, forKey: key) }
     static func string(_ key: String, default def: String = "") -> String { d.string(forKey: key) ?? def }
     static func set(_ v: String, _ key: String) { d.set(v, forKey: key) }
+    static func set(_ v: Int, _ key: String) { d.set(v, forKey: key) }
 
     static let autoSlack = "share.autoSlack"
     static let autoWebhook = "share.autoWebhook"
