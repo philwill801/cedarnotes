@@ -82,6 +82,7 @@ final class AppState: ObservableObject {
                 self.reloadMeetings()
                 if self.statusLine == "Starting…" { self.statusLine = "" }
                 self.recoverAndBackfill()
+                FeatureLifecycle.start()
             }
         }
         // If the Keychain stalls the warmup (locked login keychain), say so
@@ -498,6 +499,7 @@ final class AppState: ObservableObject {
         }
 
         retitleIfGeneric(meetingId: meetingId)
+        FeatureLifecycle.meetingFinished(id: meetingId)
         // People and companies mentioned (on-device NaturalLanguage)
         let title = Database.shared.meetings().first { $0.id == meetingId }?.title ?? ""
         EntityExtractor.refresh(meetingId: meetingId, title: title)

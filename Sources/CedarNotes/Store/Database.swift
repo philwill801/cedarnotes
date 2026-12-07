@@ -143,7 +143,7 @@ final class Database {
         return dir
     }
 
-    private func exec(_ sql: String) {
+    func exec(_ sql: String) {
         var err: UnsafeMutablePointer<Int8>?
         if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
             if let err { NSLog("CedarNotes DB error: \(String(cString: err)) for \(sql)") }
@@ -428,7 +428,7 @@ final class Database {
 
     // MARK: - helpers
 
-    private func prepare(_ sql: String) -> OpaquePointer? {
+    func prepare(_ sql: String) -> OpaquePointer? {
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK {
             NSLog("CedarNotes: prepare failed: \(sql)")
@@ -436,11 +436,11 @@ final class Database {
         return stmt
     }
 
-    private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
+    func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
         sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
     }
 
-    private func columnText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+    func columnText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
         guard let c = sqlite3_column_text(stmt, index) else { return "" }
         return String(cString: c)
     }

@@ -15,6 +15,7 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            FeatureDetailSections(meeting: meeting)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {

@@ -22,6 +22,7 @@ struct CedarNotesApp: App {
         if SelfTest.speakerTagTestInvoked { SelfTest.runSpeakerTagTest() }
         if SelfTest.dbkeyTestInvoked { SelfTest.runDBKeyTest() }
         if SelfTest.updaterTestInvoked { SelfTest.runUpdaterTest() }
+        if CommandLine.arguments.contains("--features-test") { MainActor.assumeIsolated { FeatureTests.runAndExit() } }
     }
 
     var body: some Scene {

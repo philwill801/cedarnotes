@@ -6,6 +6,7 @@ struct ContentView: View {
     private var selection: Binding<Meeting.ID?> {
         Binding(get: { state.selectedMeetingId }, set: { state.selectedMeetingId = $0 })
     }
+    @ObservedObject private var nav = FeatureNav.shared
     @State private var query: String = ""
     @State private var hits: [SearchHit] = []
     @State private var searching = false
@@ -70,6 +71,10 @@ struct ContentView: View {
             .padding(.bottom, 10)
 
             Divider()
+
+            FeatureSidebarLinks()
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
 
             List(selection: selection) {
                 if !hits.isEmpty {
@@ -214,7 +219,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if let id = selection.wrappedValue, let meeting = state.meetings.first(where: { $0.id == id }) {
+        if let route = nav.route {
+            FeatureRoutePane(route: route)
+        } else if let id = selection.wrappedValue, let meeting = state.meetings.first(where: { $0.id == id }) {
             MeetingDetailView(meeting: meeting)
                 .id(meeting.id)
         } else if case let .recording(meetingId, _, _) = state.recording,
