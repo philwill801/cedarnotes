@@ -115,7 +115,7 @@ enum PermissionCheck {
             switch it.id {
             case "screen": _ = CGRequestScreenCaptureAccess(); _ = await SystemAudioCapture.requestPermission()
             case "mic": _ = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in AVCaptureDevice.requestAccess(for: .audio) { c.resume(returning: $0) } }
-            case "speech": _ = await Transcriber.requestAuthorization()
+            case "speech": _ = await ChannelTranscriber.requestAuthorization()
             case "access": _ = SpeakerTagger.requestAccess()
             default: break
             }
