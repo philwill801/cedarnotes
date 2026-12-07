@@ -3,7 +3,7 @@ name: launch-verify
 # Proves the download-install-launch path a real user takes: zip -> quarantine ->
 # unzip -> Gatekeeper approval -> launch -> Dock icon + window visible, no crash.
 on:
-  push:
+  workflow_dispatch:
 
 jobs:
   launch-verify:

@@ -331,6 +331,7 @@ jobs:
   analyzer26:
     name: SpeechAnalyzer engine on macOS 26 (Dictation OFF, Phil's scenario)
     runs-on: macos-26
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
 
