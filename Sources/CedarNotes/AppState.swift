@@ -134,7 +134,7 @@ final class AppState: ObservableObject {
                 self.workingOnMeeting.insert(m.id)
                 self.statusLine = "Summarizing past calls (\(i + 1) of \(todo.count))…"
                 let transcript = Database.shared.transcript(meetingId: m.id)
-                if case .text(let summary) = await Summarizer.summarize(transcript: transcript) {
+                if case .text(let summary) = await Summarizer.summarize(transcript: transcript, meetingId: m.id) {
                     Database.shared.setSummary(meetingId: m.id, summary: summary)
                     self.summaryErrors[m.id] = nil
                     EntityExtractor.refresh(meetingId: m.id, title: m.title)
@@ -488,7 +488,7 @@ final class AppState: ObservableObject {
 
         // Summary
         let transcript = Database.shared.transcript(meetingId: meetingId)
-        let outcome = await Summarizer.summarize(transcript: transcript)
+        let outcome = await Summarizer.summarize(transcript: transcript, meetingId: meetingId)
         switch outcome {
         case .text(let summary):
             Database.shared.setSummary(meetingId: meetingId, summary: summary)
@@ -524,7 +524,7 @@ final class AppState: ObservableObject {
                 reloadMeetings()
             }
             let transcript = Database.shared.transcript(meetingId: meetingId)
-            switch await Summarizer.summarize(transcript: transcript) {
+            switch await Summarizer.summarize(transcript: transcript, meetingId: meetingId) {
             case .text(let summary):
                 summaryErrors[meetingId] = nil
                 Database.shared.setSummary(meetingId: meetingId, summary: summary)

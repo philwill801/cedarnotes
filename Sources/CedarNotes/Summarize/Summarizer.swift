@@ -13,7 +13,20 @@ enum SummaryOutcome {
 /// 1) Apple Intelligence (built into macOS 26+, no install)
 /// 2) Ollama (free local models at 127.0.0.1:11434)
 final class Summarizer {
-    static let promptInstructions = """
+    /// Steering supplied by feature areas (template structure, the user's typed notes,
+    /// profile context) for one call. Set by `summarize(transcript:meetingId:)`.
+    struct Guidance { var structure: String? = nil; var extra: String = "" }
+    nonisolated(unsafe) static var guidanceHook: ((Int64?) -> Guidance)?
+    nonisolated(unsafe) static var activeGuidance = Guidance()
+
+    static var promptInstructions: String {
+        var base = defaultInstructions
+        if let st = activeGuidance.structure, !st.isEmpty { base = st }
+        if !activeGuidance.extra.isEmpty { base += "\n\n" + activeGuidance.extra }
+        return base
+    }
+
+    static let defaultInstructions = """
     You summarize work calls. Given a transcript with speaker labels, produce exactly:
     SUMMARY
     3-5 bullet points covering what was discussed.
@@ -33,6 +46,12 @@ final class Summarizer {
     nonisolated(unsafe) static var lastEngine = ""
     /// Why Apple Intelligence did not answer on the most recent attempt.
     nonisolated(unsafe) static var lastAppleProblem = ""
+
+    static func summarize(transcript: String, meetingId: Int64?) async -> SummaryOutcome {
+        activeGuidance = guidanceHook?(meetingId) ?? Guidance()
+        defer { activeGuidance = Guidance() }
+        return await summarize(transcript: transcript)
+    }
 
     static func summarize(transcript: String) async -> SummaryOutcome {
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
