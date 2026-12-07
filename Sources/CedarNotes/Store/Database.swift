@@ -163,6 +163,7 @@ final class Database {
             status TEXT NOT NULL DEFAULT 'recording'
         );
         """)
+        exec("ALTER TABLE meetings ADD COLUMN deleted_at REAL;")  // soft delete (Library); error if present is harmless
         exec("""
         CREATE TABLE IF NOT EXISTS segments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -310,6 +311,61 @@ final class Database {
         return (people, organizations)
     }
 
+    func trashedMeetings() -> [(Meeting, Date)] {
+        let stmt = prepare("SELECT id, started_at, ended_at, app_name, title, summary, status, deleted_at FROM meetings WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC;")
+        defer { sqlite3_finalize(stmt) }
+        var out: [(Meeting, Date)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let ended: Date? = sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+            out.append((Meeting(id: sqlite3_column_int64(stmt, 0), startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)),
+                                endedAt: ended, appName: columnText(stmt, 3), title: columnText(stmt, 4),
+                                summary: columnText(stmt, 5), status: columnText(stmt, 6)),
+                        Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7))))
+        }
+        return out
+    }
+
+    /// Soft delete (Trash) when `at` is set; restore when nil.
+    func setDeleted(id: Int64, at: Date?) {
+        let stmt = prepare("UPDATE meetings SET deleted_at = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        if let at { sqlite3_bind_double(stmt, 1, at.timeIntervalSince1970) } else { sqlite3_bind_null(stmt, 1) }
+        sqlite3_bind_int64(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func setSegmentText(id: Int64, text: String) {
+        let stmt = prepare("UPDATE segments SET text = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, text)
+        sqlite3_bind_int64(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func deleteSegment(id: Int64) {
+        let stmt = prepare("DELETE FROM segments WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, id)
+        sqlite3_step(stmt)
+    }
+
+    /// Remove every transcript segment of calls that started before `cutoff` (summaries stay).
+    @discardableResult
+    func deleteSegments(startedBefore cutoff: Date) -> [Int64] {
+        let sel = prepare("SELECT DISTINCT m.id FROM meetings m JOIN segments s ON s.meeting_id = m.id WHERE m.started_at < ? AND m.status != 'recording';")
+        sqlite3_bind_double(sel, 1, cutoff.timeIntervalSince1970)
+        var ids: [Int64] = []
+        while sqlite3_step(sel) == SQLITE_ROW { ids.append(sqlite3_column_int64(sel, 0)) }
+        sqlite3_finalize(sel)
+        for id in ids {
+            let d = prepare("DELETE FROM segments WHERE meeting_id = ?;")
+            sqlite3_bind_int64(d, 1, id)
+            sqlite3_step(d)
+            sqlite3_finalize(d)
+        }
+        return ids
+    }
+
     func deleteMeeting(id: Int64) {
         let stmt = prepare("DELETE FROM meetings WHERE id = ?;")
         defer { sqlite3_finalize(stmt) }
@@ -344,7 +400,7 @@ final class Database {
     }
 
     func meetings() -> [Meeting] {
-        let stmt = prepare("SELECT id, started_at, ended_at, app_name, title, summary, status FROM meetings ORDER BY started_at DESC;")
+        let stmt = prepare("SELECT id, started_at, ended_at, app_name, title, summary, status FROM meetings WHERE deleted_at IS NULL ORDER BY started_at DESC;")
         defer { sqlite3_finalize(stmt) }
         var out: [Meeting] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
@@ -398,7 +454,7 @@ final class Database {
         FROM segments_fts
         JOIN segments s ON s.id = segments_fts.rowid
         JOIN meetings m ON m.id = s.meeting_id
-        WHERE segments_fts MATCH ?
+        WHERE segments_fts MATCH ? AND m.deleted_at IS NULL
         ORDER BY rank
         LIMIT ?;
         """

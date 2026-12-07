@@ -182,7 +182,7 @@ struct MeetingDetailView: View {
                         Button("Split speakers again") { state.splitSpeakers(meetingId: meeting.id) }
                     }
                     Divider()
-                    Button("Delete meeting", role: .destructive) { state.delete(meetingId: meeting.id) }
+                    Button("Move to Trash", role: .destructive) { state.delete(meetingId: meeting.id) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 17))

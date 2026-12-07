@@ -7,6 +7,7 @@ struct ContentView: View {
         Binding(get: { state.selectedMeetingId }, set: { state.selectedMeetingId = $0 })
     }
     @ObservedObject private var nav = FeatureNav.shared
+    @ObservedObject private var library = LibraryState.shared
     @State private var query: String = ""
     @State private var hits: [SearchHit] = []
     @State private var searching = false
@@ -99,6 +100,7 @@ struct ContentView: View {
                             ForEach(meetings) { meeting in
                                 MeetingRow(meeting: meeting, busy: state.workingOnMeeting.contains(meeting.id))
                                     .tag(meeting.id)
+                                    .contextMenu { LibraryContextMenu(meeting: meeting) }
                             }
                         }
                     }
@@ -237,7 +239,7 @@ struct ContentView: View {
 
     private var groupedMeetings: [(String, [Meeting])] {
         var groups: [(String, [Meeting])] = []
-        for meeting in state.meetings {
+        for meeting in library.ordered(state.meetings) {
             let title = Self.dayTitle(meeting.startedAt)
             if let last = groups.last, last.0 == title {
                 groups[groups.count - 1].1.append(meeting)

@@ -577,7 +577,14 @@ final class AppState: ObservableObject {
         reloadMeetings()
     }
 
+    /// Moves the call to Trash (restorable for 30 days).
     func delete(meetingId: Int64) {
+        Database.shared.setDeleted(id: meetingId, at: Date())
+        if selectedMeetingId == meetingId { selectedMeetingId = nil }
+        reloadMeetings()
+    }
+
+    func deletePermanently(meetingId: Int64) {
         Database.shared.deleteMeeting(id: meetingId)
         let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
         AudioVault.deleteAudio(for: audioURL)
