@@ -72,6 +72,7 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 self.reloadMeetings()
                 if self.statusLine == "Starting…" { self.statusLine = "" }
+                self.recoverAndBackfill()
             }
         }
         // If the Keychain stalls the warmup (locked login keychain), say so
@@ -80,6 +81,55 @@ final class AppState: ObservableObject {
             guard let self, self.statusLine == "Starting…" else { return }
             LaunchLog.log("Database warmup still pending after 15s (keychain locked?)")
             self.statusLine = "Setup is waiting on your Mac's Keychain. If this stays, restart CedarNotes after unlocking your login keychain."
+        }
+    }
+
+    private var backfillStarted = false
+
+    /// Meetings that still need a (real) summary: finished, has a transcript, and
+    /// either no summary or only the built-in basic one while a real model now works.
+    static func needsSummary(_ m: Meeting, hasSegments: Bool, modelAvailable: Bool) -> Bool {
+        guard m.status != "recording", hasSegments else { return false }
+        if m.summary.isEmpty { return true }
+        return Summarizer.isBasic(m.summary) && modelAvailable
+    }
+
+    /// Once per launch, after the database is open: (1) close out calls left in
+    /// "recording" by a quit or crash, (2) write summaries for every finished call
+    /// that has a transcript but no summary, one at a time.
+    func recoverAndBackfill() {
+        guard !backfillStarted else { return }
+        backfillStarted = true
+        Task { [weak self] in
+            guard let self else { return }
+            for m in Database.shared.meetings() where m.status == "recording" {
+                if case let .recording(id, _, _) = self.recording, id == m.id { continue }
+                Database.shared.endMeeting(id: m.id)
+                let wav = Database.audioDirectory().appendingPathComponent("meeting-\(m.id).wav")
+                if FileManager.default.fileExists(atPath: wav.path) { _ = AudioVault.encrypt(at: wav) }
+                NSLog("CedarNotes: closed out unfinished recording \(m.id)")
+            }
+            self.reloadMeetings()
+
+            let modelAvailable = Summarizer.appleAvailabilityProblem() == nil
+            let todo = Database.shared.meetings().filter {
+                AppState.needsSummary($0, hasSegments: !Database.shared.segments(meetingId: $0.id).isEmpty, modelAvailable: modelAvailable)
+            }
+            guard !todo.isEmpty else { return }
+            for (i, m) in todo.enumerated() {
+                if case .recording = self.recording { break }  // never compete with a live call
+                self.workingOnMeeting.insert(m.id)
+                self.statusLine = "Summarizing past calls (\(i + 1) of \(todo.count))…"
+                let transcript = Database.shared.transcript(meetingId: m.id)
+                if case .text(let summary) = await Summarizer.summarize(transcript: transcript) {
+                    Database.shared.setSummary(meetingId: m.id, summary: summary)
+                    self.summaryErrors[m.id] = nil
+                    EntityExtractor.refresh(meetingId: m.id, title: m.title)
+                }
+                self.workingOnMeeting.remove(m.id)
+                self.reloadMeetings()
+            }
+            if self.statusLine.hasPrefix("Summarizing past calls") { self.statusLine = "" }
         }
     }
 

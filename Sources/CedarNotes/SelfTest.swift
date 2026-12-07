@@ -851,7 +851,7 @@ enum SelfTest {
         case .text(let text)?:
             print("INFO: summary output begin")
             print(text)
-            print("INFO: summary output end")
+            print("INFO: summary output end (engine: \(Summarizer.lastEngine))")
             let upper = text.uppercased()
             let ok = upper.contains("SUMMARY") && upper.contains("ACTION")
                 && (upper.contains("MID TIER") || upper.contains("PRICING"))
@@ -1165,6 +1165,35 @@ extension SelfTest {
         try? fm.removeItem(atPath: dir)
 
         check("current version readable", Updater.currentVersion != "unknown" || true)
+
+        // Summary backfill rules and the built-in fallback summary.
+        let base = Meeting(id: 1, startedAt: Date(), endedAt: Date(), appName: "Manual", title: "t", summary: "", status: "done")
+        var live = base; live.status = "recording"
+        var basic = base; basic.summary = Summarizer.basicMarker + " x"
+        var real = base; real.summary = "SUMMARY\n- real"
+        check("backfill: empty summary needs one", AppState.needsSummary(base, hasSegments: true, modelAvailable: false))
+        check("backfill: no transcript skipped", !AppState.needsSummary(base, hasSegments: false, modelAvailable: true))
+        check("backfill: live call skipped", !AppState.needsSummary(live, hasSegments: true, modelAvailable: true))
+        check("backfill: basic upgraded only when a model works",
+              AppState.needsSummary(basic, hasSegments: true, modelAvailable: true) && !AppState.needsSummary(basic, hasSegments: true, modelAvailable: false))
+        check("backfill: real summary left alone", !AppState.needsSummary(real, hasSegments: true, modelAvailable: true))
+
+        let long = (0..<400).map { "[00:\(String(format: "%02d", $0 % 60)):00] Others: Line number \($0) about the pricing launch and the contract." }.joined(separator: "\n")
+        let parts = Summarizer.chunks(of: long, maxChars: 4500)
+        check("long transcript split into small chunks", parts.count > 3 && parts.allSatisfy { $0.count <= 4500 } && parts.joined(separator: "\n") == long)
+
+        let call = """
+        [00:00:00] Others: So we met with the CEO and I just sent her the pilot agreement for the pharmacy chain.
+        [00:00:12] Others: We are already under contract with her and we had to flesh out some data sharing restrictions.
+        [00:00:30] Phil: I will send the final pricing draft tomorrow morning to the whole team.
+        [00:00:44] Others: We agreed to launch with the mid tier and support bundled in the pilot.
+        [00:00:50] Others: Yeah.
+        """
+        let basicText = Summarizer.basicSummary(transcript: call, reason: "test")
+        let u = basicText.uppercased()
+        check("fallback summary has all sections", u.contains("SUMMARY") && u.contains("DECISIONS") && u.contains("ACTION ITEMS") && Summarizer.isBasic(basicText))
+        check("fallback finds the action item and decision", basicText.contains("[Phil]") && u.contains("AGREED"), basicText)
+        print("INFO: fallback sample:\n\(basicText)")
         print(failures == 0 ? "UPDATER TEST PASSED" : "UPDATER TEST FAILED (\(failures))")
         fflush(stdout)
         exit(failures == 0 ? 0 : 1)
