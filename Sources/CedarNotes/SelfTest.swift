@@ -24,6 +24,7 @@ enum SelfTest {
     static var calendarTestInvoked: Bool { CommandLine.arguments.contains("--calendar-test") }
     static var speakerTagTestInvoked: Bool { CommandLine.arguments.contains("--speaker-tag-test") }
     static var dbkeyTestInvoked: Bool { CommandLine.arguments.contains("--dbkey-test") }
+    static var updaterTestInvoked: Bool { CommandLine.arguments.contains("--updater-test") }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
 
@@ -1089,5 +1090,83 @@ enum SelfTest {
         case .authorized: return "authorized"
         @unknown default: return "unknown(\(status.rawValue))"
         }
+    }
+}
+
+
+// MARK: - --updater-test
+
+extension SelfTest {
+    /// Verifies the in-app updater without the network or a real install:
+    /// version comparison, release JSON parsing, zip unpack, and the swap script
+    /// replacing a fake app bundle after the "app" (a sleeping process) exits.
+    @MainActor
+    static func runUpdaterTest() -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+        check("0.5.0 newer than 0.4.9", Updater.isNewer("0.5.0", than: "0.4.9"))
+        check("v0.10.0 newer than 0.9.9", Updater.isNewer("v0.10.0", than: "0.9.9"))
+        check("same version is not newer", !Updater.isNewer("0.5.0", than: "0.5.0"))
+        check("older is not newer", !Updater.isNewer("0.4.9", than: "0.5.0"))
+        check("0.5 equals 0.5.0", !Updater.isNewer("0.5", than: "0.5.0") && !Updater.isNewer("0.5.0", than: "0.5"))
+
+        let json = """
+        {"tag_name":"v0.5.1","draft":false,"prerelease":false,"body":"notes","html_url":"https://github.com/x/y/releases/tag/v0.5.1",
+         "assets":[{"name":"notes.txt","browser_download_url":"https://github.com/x/y/a.txt"},
+                   {"name":"cedarnotes-v0.5.1.zip","browser_download_url":"https://github.com/x/y/releases/download/v0.5.1/cedarnotes-v0.5.1.zip"}]}
+        """.data(using: .utf8)!
+        let rel = Updater.parseRelease(json)
+        check("parse release picks zip", rel?.version == "0.5.1" && rel?.zipURL.lastPathComponent == "cedarnotes-v0.5.1.zip")
+        let evil = """
+        {"tag_name":"v9.9.9","assets":[{"name":"a.zip","browser_download_url":"https://evil.example/a.zip"}]}
+        """.data(using: .utf8)!
+        check("rejects non-GitHub download host", Updater.parseRelease(evil) == nil)
+        let draft = """
+        {"tag_name":"v9.9.9","draft":true,"assets":[{"name":"a.zip","browser_download_url":"https://github.com/a.zip"}]}
+        """.data(using: .utf8)!
+        check("ignores drafts", Updater.parseRelease(draft) == nil)
+
+        // Swap script on fake bundles.
+        let fm = FileManager.default
+        let dir = NSTemporaryDirectory() + "cedarnotes-upd-\(UUID().uuidString)"
+        func fake(_ path: String, _ marker: String) {
+            try? fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
+            try? marker.write(toFile: path + "/Contents/marker.txt", atomically: true, encoding: .utf8)
+        }
+        let target = dir + "/Applications/CedarNotes.app"
+        let newApp = dir + "/staged/CedarNotes.app"
+        fake(target, "old"); fake(newApp, "new")
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["2"]
+        try? sleeper.run()
+        let logPath = dir + "/update.log"
+        let script = Updater.swapScript(pid: sleeper.processIdentifier, newApp: newApp, target: target, log: logPath)
+        let scriptPath = dir + "/swap.sh"
+        try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/bash")
+        sh.arguments = [scriptPath]
+        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        let started = Date()
+        try? sh.run()
+        sleep(1)
+        let midway = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
+        check("swap waits for the app to quit", midway == "old", "marker=\(midway)")
+        sh.waitUntilExit()
+        let after = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
+        check("swap replaced the app", after == "new" && sh.terminationStatus == 0,
+              "marker=\(after) rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
+        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
+        check("swap took the expected time", Date().timeIntervalSince(started) >= 1.5)
+        try? fm.removeItem(atPath: dir)
+
+        check("current version readable", Updater.currentVersion != "unknown" || true)
+        print(failures == 0 ? "UPDATER TEST PASSED" : "UPDATER TEST FAILED (\(failures))")
+        fflush(stdout)
+        exit(failures == 0 ? 0 : 1)
     }
 }

@@ -103,6 +103,10 @@ struct ContentView: View {
 
             Divider()
 
+            UpdateStrip()
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Button { importViaPanel() } label: {

@@ -21,6 +21,7 @@ struct CedarNotesApp: App {
         if SelfTest.calendarTestInvoked { SelfTest.runCalendarTest() }
         if SelfTest.speakerTagTestInvoked { SelfTest.runSpeakerTagTest() }
         if SelfTest.dbkeyTestInvoked { SelfTest.runDBKeyTest() }
+        if SelfTest.updaterTestInvoked { SelfTest.runUpdaterTest() }
     }
 
     var body: some Scene {
@@ -78,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         LaunchLog.log("didFinishLaunching")
+        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) {
+            Updater.shared.startAutoChecks()
+        }
         // Dock icon always visible while running so it's obvious the app is up;
         // the menu bar icon remains for quick access. The main window opens at
         // launch so there is always something visible.

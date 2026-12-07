@@ -77,9 +77,18 @@ struct MenuBarView: View {
             }
 
 
+            Divider().padding(.bottom, 6)
+            UpdateStrip()
+                .padding(.bottom, 8)
+
             HStack {
                 Button("Open CedarNotes") {
                     openMainWindow()
+                }
+                .controlSize(.small)
+                Button("About") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.orderFrontStandardAboutPanel(nil)
                 }
                 .controlSize(.small)
                 Spacer()

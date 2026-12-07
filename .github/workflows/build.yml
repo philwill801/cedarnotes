@@ -31,6 +31,10 @@ jobs:
       - name: Run importer test suite
         run: bash tests/run-tests.sh
 
+      - name: In-app updater self-test (versions, release parsing, app swap)
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
+
       - name: Check diarization helper parses on macOS Python
         run: |
           python3 Resources/diarize.py 2>&1 | grep -q "usage: diarize.py"
