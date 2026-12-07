@@ -261,6 +261,14 @@ final class Database {
         sqlite3_step(stmt)
     }
 
+    func setTitle(meetingId: Int64, title: String) {
+        let stmt = prepare("UPDATE meetings SET title = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, title)
+        sqlite3_bind_int64(stmt, 2, meetingId)
+        sqlite3_step(stmt)
+    }
+
     func setSummary(meetingId: Int64, summary: String) {
         let stmt = prepare("UPDATE meetings SET summary = ? WHERE id = ?;")
         defer { sqlite3_finalize(stmt) }

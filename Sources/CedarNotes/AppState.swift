@@ -124,6 +124,9 @@ final class AppState: ObservableObject {
             let todo = Database.shared.meetings().filter {
                 AppState.needsSummary($0, hasSegments: !Database.shared.segments(meetingId: $0.id).isEmpty, modelAvailable: modelAvailable)
             }
+            for m in Database.shared.meetings() where m.status != "recording" && TitleMaker.isGeneric(m.title) {
+                self.retitleIfGeneric(meetingId: m.id)
+            }
             guard !todo.isEmpty else { return }
             for (i, m) in todo.enumerated() {
                 if case .recording = self.recording { break }  // never compete with a live call
@@ -283,7 +286,10 @@ final class AppState: ObservableObject {
                 statusLine = "Permissions missing. See the setup guide (Screen Recording, Microphone, Speech Recognition)."
                 return
             }
-            let title = MeetingTitle.make(appName: appName)
+            // Calendar event title when one is happening now (or starting within
+            // 15 minutes); otherwise a placeholder that gets a smart title after the call.
+            let calEvent = CalendarMonitor.shared.actionableEvent(recordingTitle: nil)
+            let title = calEvent?.title.isEmpty == false ? calEvent!.title : MeetingTitle.make(appName: appName)
             let meetingId = Database.shared.createMeeting(appName: appName, title: title)
             let startedAt = Date()
             // Remember who was invited so speaker names can be suggested later.
@@ -491,9 +497,21 @@ final class AppState: ObservableObject {
             Database.shared.setSummary(meetingId: meetingId, summary: "")
         }
 
+        retitleIfGeneric(meetingId: meetingId)
         // People and companies mentioned (on-device NaturalLanguage)
         let title = Database.shared.meetings().first { $0.id == meetingId }?.title ?? ""
         EntityExtractor.refresh(meetingId: meetingId, title: title)
+    }
+
+    /// Give an app-generated title a topic-based one. Calendar and hand-set titles stay.
+    func retitleIfGeneric(meetingId: Int64) {
+        guard let m = Database.shared.meetings().first(where: { $0.id == meetingId }), TitleMaker.isGeneric(m.title) else { return }
+        let transcript = Database.shared.transcript(meetingId: meetingId)
+        let attendees = UserDefaults.standard.stringArray(forKey: "cedarnotes.attendees.\(meetingId)") ?? []
+        if let t = TitleMaker.make(transcript: transcript, appName: m.appName, date: m.startedAt, attendees: attendees) {
+            Database.shared.setTitle(meetingId: meetingId, title: t)
+            reloadMeetings()
+        }
     }
 
     func summarize(meetingId: Int64) {
