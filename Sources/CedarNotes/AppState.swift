@@ -364,14 +364,16 @@ final class AppState: ObservableObject {
 
             youT.start(meetingStart: startedAt)
             othersT.start(meetingStart: startedAt)
-            sys.onBuffer = { buffer in othersT.append(buffer) }
-            micCap.onBuffer = { buffer in youT.append(buffer) }
+            // Capture: while paused, audio is not fed to transcription.
+            sys.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { othersT.append(buffer) } }
+            micCap.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { youT.append(buffer) } }
 
             self.systemAudio = sys
             self.mic = micCap
             self.youTranscriber = youT
             self.othersTranscriber = othersT
             recording = .recording(meetingId: meetingId, startedAt: startedAt, appName: appName)
+            CaptureController.shared.begin(meetingId: meetingId, startedAt: startedAt)
             // Real participant names from Zoom / Meet / Teams (Accessibility API).
             if !SpeakerTagger.trusted { SpeakerTagger.requestAccess() }
             let tagger = SpeakerTagger(start: startedAt)
@@ -402,6 +404,7 @@ final class AppState: ObservableObject {
         guard case let .recording(meetingId, _, _) = recording else { return }
         recording = .idle
         statusLine = "Finishing up…"
+        CaptureController.shared.end()
 
         let tagger = speakerTagger
         speakerTagger = nil
