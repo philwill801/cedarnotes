@@ -30,5 +30,9 @@
     <string>CedarNotes transcribes meetings on this Mac using on-device speech recognition. Audio never leaves this Mac.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>CedarNotes captures system audio during meetings so the other people on the call are transcribed. Only audio is captured, never your screen content.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>CedarNotes reads your calendar to show upcoming meetings and prepare briefs. Nothing leaves your Mac.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>CedarNotes can add a call's action items to Reminders when you ask.</string>
 </dict>
 </plist>
