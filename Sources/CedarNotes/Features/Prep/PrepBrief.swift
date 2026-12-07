@@ -206,7 +206,7 @@ enum PrepLogic {
         let names = event.attendees.map { $0.name }.filter { !$0.isEmpty }
         let line = names.isEmpty ? "" : names.prefix(8).joined(separator: ", ") + (names.count > 8 ? " and \(names.count - 8) more" : "")
         return PrepBrief(
-            related: top.map { ($0.m.title, $0.m.date, $0.why.joined(separator: ", ")) },
+            related: top.map { (title: $0.m.title, date: $0.m.date, why: $0.why.joined(separator: ", ")) },
             actionItems: actions,
             agenda: agenda,
             attendeeLine: line
