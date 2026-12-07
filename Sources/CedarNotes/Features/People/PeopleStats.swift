@@ -4,7 +4,7 @@ import CSQLCipher
 /// A year of meetings, computed locally. Call counts and durations come from the
 /// meetings table; top people from extracted entities; topics from word frequency
 /// over summaries and transcripts.
-struct YearInReview: Equatable {
+struct YearInReview {
     var year: Int
     var callCount: Int = 0
     var totalMinutes: Int = 0
@@ -74,12 +74,16 @@ enum PeopleStats {
         }
         sqlite3_finalize(stmt)
         let wanted = Set(meetingIds)
-        return perName
-            .map { (name: $0.key, calls: $0.value.intersection(wanted).count) }
-            .filter { $0.calls > 0 }
-            .sorted { $0.calls != $1.calls ? $0.calls > $1.calls : $0.name < $1.name }
-            .prefix(limit)
-            .map { ($0.name, $0.calls) }
+        var rows: [(name: String, calls: Int)] = []
+        for (name, ids) in perName {
+            let n = ids.intersection(wanted).count
+            if n > 0 { rows.append((name: name, calls: n)) }
+        }
+        rows.sort { (a: (name: String, calls: Int), b: (name: String, calls: Int)) -> Bool in
+            if a.calls != b.calls { return a.calls > b.calls }
+            return a.name < b.name
+        }
+        return Array(rows.prefix(limit))
     }
 
     private static let stop: Set<String> = ["the","a","an","and","or","but","so","to","of","in","on","at","for","with","is","are","was","were","be","been","it","its","that","this","these","those","i","you","we","they","he","she","them","us","my","our","your","their","um","uh","yeah","okay","ok","like","just","really","very","have","has","had","do","does","did","not","no","yes","there","here","what","when","where","who","how","if","then","than","as","from","by","about","into","out","up","down","over","can","could","would","should","will","going","gonna","get","got","one","thing","things","kind","sort","some","any","all","more","also","know","think","right","well","now","let","lets","say","said","see","want","make","made","much","lot","bit","way","back","good","sure","mean","take","go","goes","come","came","put","look","looking","need","needs","maybe","probably","actually","basically","stuff","something","anything","everything","everyone","someone","anyone","none","done"]
