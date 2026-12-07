@@ -13,6 +13,9 @@ jobs:
       - name: Build CedarNotes.app
         run: bash build.sh
 
+      - name: In-app updater self-test (versions, release parsing, app swap)
+        run: ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
+
       - name: Consent-prompt interaction probe (can tests approve TCC prompts?)
         id: consent
         continue-on-error: true
