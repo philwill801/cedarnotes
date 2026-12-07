@@ -32,7 +32,7 @@ enum OfflineTranscriber {
         guard ChannelTranscriber.onDeviceSupported else {
             return .unavailable("On-device transcription needs Dictation. Turn it on in System Settings > General > Keyboard > Dictation, then transcribe again.")
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), recognizer.isAvailable else {
+        guard let recognizer = SFSpeechRecognizer(locale: LanguageStore.speechLocale), recognizer.isAvailable else {
             return .unavailable("Speech recognition is unavailable on this Mac right now.")
         }
 
@@ -119,7 +119,7 @@ enum OfflineTranscriber {
         }
         let pieces = chunk(allWords)
         for piece in pieces {
-            Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: piece.text)
+            Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: LanguageStore.applyReplacements(piece.text))
         }
         return pieces.isEmpty
             ? .unavailable("Nothing was transcribed from the audio.")
@@ -165,7 +165,7 @@ enum OfflineTranscriber {
         }
         let collected = await rows
         for row in collected {
-            Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: row.text)
+            Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: LanguageStore.applyReplacements(row.text))
         }
         return collected.isEmpty
             ? .unavailable("Nothing was transcribed from the audio.")

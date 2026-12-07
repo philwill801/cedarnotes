@@ -51,7 +51,7 @@ final class ChannelTranscriber {
     func start(meetingStart: Date) {
         self.meetingStart = meetingStart
         stopped = false
-        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        let recognizer = SFSpeechRecognizer(locale: LanguageStore.speechLocale)
         guard let recognizer, recognizer.isAvailable else {
             NSLog("CedarNotes: speech recognizer unavailable")
             onFatalError("Speech recognition is unavailable on this Mac. Turn on Dictation (System Settings > General > Keyboard > Dictation), then start recording again.")
@@ -73,6 +73,8 @@ final class ChannelTranscriber {
         if #available(macOS 13, *) {
             request.addsPunctuation = true
         }
+        let vocab = LanguageStore.contextualStrings()
+        if !vocab.isEmpty { request.contextualStrings = vocab }
         self.request = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self, !self.stopped else { return }

@@ -156,7 +156,7 @@ enum AnalyzerModule {
     /// preset for saved files. Returns the module plus whether this call
     /// created the locale reservation (and therefore must release it).
     static func prepare(live: Bool, status: (String) -> Void = { _ in }) async throws -> (AnalyzerModule, Bool) {
-        let wanted = Locale(identifier: "en-US")
+        let wanted = LanguageStore.speechLocale
         if SpeechTranscriber.isAvailable,
            let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
             let created = try await AssetInventory.reserve(locale: locale)

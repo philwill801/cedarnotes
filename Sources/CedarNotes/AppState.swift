@@ -335,7 +335,7 @@ final class AppState: ObservableObject {
 
             youT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
-                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.you.rawValue, text: text)
+                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.you.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveYou = ""
                 }
             }
@@ -344,7 +344,7 @@ final class AppState: ObservableObject {
             }
             othersT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
-                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.others.rawValue, text: text)
+                    Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.others.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveOthers = ""
                 }
             }
