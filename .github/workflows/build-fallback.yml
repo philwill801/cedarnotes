@@ -47,6 +47,16 @@ jobs:
         run: |
           python3 Resources/diarize.py 2>&1 | grep -q "usage: diarize.py"
 
+      - name: Update path from the real published v0.5.0 (unpack, checks, swap) using this build
+        run: |
+          mkdir -p "$RUNNER_TEMP/u" "$HOME/Applications"
+          curl -fsSL -o "$RUNNER_TEMP/u/old.zip" https://github.com/philwill801/cedarnotes/releases/download/v0.5.0/cedarnotes-v0.5.0.zip
+          ditto -x -k "$RUNNER_TEMP/u/old.zip" "$RUNNER_TEMP/u/oldx"
+          cp -R "$RUNNER_TEMP/u/oldx/CedarNotes.app" "$HOME/Applications/CedarNotes.app"
+          ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/u/new.zip"
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-install-test "$RUNNER_TEMP/u/new.zip" "$HOME/Applications/CedarNotes.app"
+          plutil -extract CFBundleShortVersionString raw "$HOME/Applications/CedarNotes.app/Contents/Info.plist"
+
       - name: Thin to arm64 AFTER tests (tests ran on the x86_64 slice of the same build)
         run: bash Scripts/make-release-app.sh
 
