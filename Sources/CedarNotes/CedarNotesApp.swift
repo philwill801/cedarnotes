@@ -87,6 +87,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         hostedWindow = window
+        // SwiftUI resets the minimum size when it lays out; set it again once shown.
+        let applyMin = { [weak window] in
+            window?.contentMinSize = NSSize(width: 720, height: 480)
+            window?.minSize = NSSize(width: 720, height: 520)
+        }
+        applyMin()
+        for d in [0.3, 1.0, 2.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyMin) }
         LaunchLog.log("main window shown")
     }
 
