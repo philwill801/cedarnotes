@@ -143,7 +143,23 @@ final class PermissionModel: ObservableObject {
     var problems: [PermissionItem] { items.filter { !$0.ok } }
     var allGood: Bool { checkedOnce && problems.isEmpty }
 
+    private var watcher: Timer?
+
+    /// While anything is still marked as a problem, look again every few
+    /// seconds, so granting a switch in System Settings clears the warning
+    /// without a relaunch or a click (the popover never gets "became active").
+    private func startWatching() {
+        guard watcher == nil else { return }
+        watcher = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.checking, self.checkedOnce, !self.problems.isEmpty else { return }
+                self.refresh()
+            }
+        }
+    }
+
     func refresh() {
+        startWatching()
         guard !checking else { return }
         checking = true
         Task {
