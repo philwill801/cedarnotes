@@ -187,7 +187,7 @@ enum NotesFeature {
 enum NotesTests {
     @MainActor static func run() -> [(String, Bool)] {
         var r: [(String, Bool)] = []
-        r.append(("at least 8 built-in templates, each with instructions", NoteTemplates.builtins.count >= 8 && NoteTemplates.builtins.allSatisfy { !$0.instructions.isEmpty && !$0.name.isEmpty }))
+        r.append(("at least 8 built-in templates, each with instructions", NoteTemplates.builtins.count >= 17 && NoteTemplates.builtins.allSatisfy { !$0.instructions.isEmpty && !$0.name.isEmpty }))
         // Custom template round trip (kv store lives in the app database)
         let tpl = NotesStore.saveCustom(name: "ZZ test template", instructions: "SECTION A\nSECTION B")
         let found = NotesStore.template(id: tpl.id)

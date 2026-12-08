@@ -227,6 +227,18 @@ final class RealShareData: ShareDataSource {
     func setTitle(id: Int64, title: String) -> Bool {
         onMain { () -> Bool in Database.shared.setTitle(meetingId: id, title: title); return true }
     }
+    func templates() -> [[String: String]] {
+        onMain { NotesStore.allTemplates().map { ["id": $0.id, "name": $0.name, "builtin": $0.builtin ? "true" : "false"] } }
+    }
+    func folders() -> [[String: String]] {
+        onMain { LibraryStore.folders().map { ["id": $0.id, "name": $0.name] } }
+    }
+    func createFolder(name: String) -> String? {
+        onMain { LibraryStore.createFolder(name: name.trimmingCharacters(in: .whitespacesAndNewlines)).id }
+    }
+    func trashMeeting(id: Int64) -> Bool {
+        onMain { () -> Bool in LibraryStore.trash(id: id); return true }
+    }
     func agentBrief() -> String {
         onMain { AgentBrief.build(meetings: ShareStore.all(), profile: PeopleStore.profile()) }
     }

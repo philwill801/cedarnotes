@@ -33,9 +33,17 @@ protocol ShareDataSource: AnyObject {
     func setSummary(id: Int64, summary: String) -> Bool
     func setTitle(id: Int64, title: String) -> Bool
     func agentBrief() -> String
+    func templates() -> [[String: String]]
+    func folders() -> [[String: String]]
+    func createFolder(name: String) -> String?
+    func trashMeeting(id: Int64) -> Bool
 }
 
 extension ShareDataSource {
+    func templates() -> [[String: String]] { [] }
+    func folders() -> [[String: String]] { [] }
+    func createFolder(name: String) -> String? { nil }
+    func trashMeeting(id: Int64) -> Bool { false }
     func agentBrief() -> String { AgentBrief.build(meetings: allMeetings(), profile: PeopleProfile()) }
 }
 
@@ -194,10 +202,14 @@ enum MCP {
             tool("search_meetings", "Search calls by keyword across titles, summaries, people and transcripts.", ["query": ["type": "string"]], required: ["query"]),
             tool("get_meeting", "Get one call with summary, action items and transcript.", ["id": ["type": "integer"]], required: ["id"]),
             tool("get_agent_brief", "A brief of who the user is, who they work with and what they work on, built from their calls on this Mac.", [String: Any](), required: []),
+            tool("list_templates", "List the note templates (built in and custom).", [String: Any](), required: []),
+            tool("list_folders", "List the folders.", [String: Any](), required: []),
             tool("get_transcript", "Get only the transcript of one call.", ["id": ["type": "integer"]], required: ["id"]),
             tool("search_transcripts", "Search only what was said in calls. Returns matching lines with the call and time.", ["query": ["type": "string"], "limit": ["type": "integer"]], required: ["query"]),
         ]
         if !readOnly {
+            tools.append(tool("create_folder", "Create a folder.", ["name": ["type": "string"]], required: ["name"]))
+            tools.append(tool("delete_meeting", "Move a call to Trash (restorable from the app).", ["id": ["type": "integer"]], required: ["id"]))
             tools.append(tool("set_title", "Rename a call.", ["id": ["type": "integer"], "text": ["type": "string"]], required: ["id", "text"]))
             tools.append(tool("set_summary", "Replace the summary of a call.", ["id": ["type": "integer"], "text": ["type": "string"]], required: ["id", "text"]))
         }
@@ -230,6 +242,19 @@ enum MCP {
         case "get_meeting":
             guard let id = intArg("id"), let m = source.allMeetings().first(where: { $0.id == id }) else { return text("meeting not found", error: true) }
             return text(jsonText(ShareAPI.fullObject(m)))
+        case "list_templates":
+            return text(jsonText(["templates": source.templates()]))
+        case "list_folders":
+            return text(jsonText(["folders": source.folders()]))
+        case "create_folder":
+            if config.readOnly { return text("The local server is in read-only mode.", error: true) }
+            guard let n = args["name"] as? String, !n.trimmingCharacters(in: .whitespaces).isEmpty else { return text("name is required", error: true) }
+            if let id = source.createFolder(name: n) { return text("Folder created: \(id)") }
+            return text("Could not create the folder.", error: true)
+        case "delete_meeting":
+            if config.readOnly { return text("The local server is in read-only mode.", error: true) }
+            guard let id = intArg("id") else { return text("id is required", error: true) }
+            return source.trashMeeting(id: id) ? text("Moved to Trash.") : text("Could not move that call to Trash.", error: true)
         case "get_agent_brief":
             return text(source.agentBrief())
         case "get_transcript":

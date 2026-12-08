@@ -156,7 +156,7 @@ enum ShareTests {
             r.append(("MCP initialize returns server info", ((initR["result"] as? [String: Any])?["serverInfo"] as? [String: Any])?["name"] as? String == "cedarnotes"))
             let listRO = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", ro)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             let listRW = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", rw)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 6 && listRW.count == 8))
+            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 8 && listRW.count == 10))
             let get = rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_meeting\",\"arguments\":{\"id\":1}}}", ro)
             r.append(("MCP get_meeting returns the call", ((get["result"] as? [String: Any])?["isError"] as? Bool) == false && String(data: (try? JSONSerialization.data(withJSONObject: get)) ?? Data(), encoding: .utf8)?.contains("Acme") == true))
             let set = rpc("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"set_summary\",\"arguments\":{\"id\":1,\"text\":\"x\"}}}", ro)

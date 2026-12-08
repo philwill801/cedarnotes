@@ -28,6 +28,14 @@ enum NoteTemplates {
         t("project-update", "Project update", "STATUS\nPROGRESS SINCE LAST UPDATE\nRISKS AND BLOCKERS\nDECISIONS\nACTION ITEMS (as \"- [owner] task\")"),
         t("board", "Board meeting", "TOPICS DISCUSSED\nDECISIONS AND VOTES\nOPEN QUESTIONS\nACTION ITEMS (as \"- [owner] task\")"),
         t("brainstorm", "Brainstorm", "IDEAS RAISED\nMOST PROMISING\nCONCERNS\nNEXT STEPS"),
+        t("retro", "Retrospective", "WHAT WENT WELL\nWHAT DID NOT GO WELL\nWHAT TO CHANGE\nACTION ITEMS (as \"- [owner] task\")"),
+        t("user-interview", "User interview", "PARTICIPANT AND CONTEXT\nGOALS AND TASKS\nPAIN POINTS\nNOTABLE QUOTES\nINSIGHTS\nFOLLOW-UPS"),
+        t("investor-pitch", "Investor pitch", "WHO WAS IN THE ROOM\nWHAT WAS PITCHED\nQUESTIONS AND CONCERNS\nINTEREST LEVEL\nNEXT STEPS (as \"- [owner] task\")"),
+        t("kickoff", "Project kickoff", "GOALS AND SCOPE\nROLES\nTIMELINE AND MILESTONES\nRISKS\nACTION ITEMS (as \"- [owner] task\")"),
+        t("performance-review", "Performance review", "ACHIEVEMENTS\nAREAS TO GROW\nGOALS FOR NEXT PERIOD\nSUPPORT NEEDED\nFOLLOW-UPS"),
+        t("lecture", "Lecture or webinar", "MAIN IDEAS\nKEY TERMS\nEXAMPLES\nQUESTIONS RAISED\nTO STUDY NEXT"),
+        t("support-call", "Customer support call", "CUSTOMER AND ISSUE\nWHAT WAS TRIED\nRESOLUTION\nFOLLOW-UPS (as \"- [owner] task\")"),
+        t("negotiation", "Negotiation", "POSITIONS\nTERMS DISCUSSED\nAGREEMENTS\nOPEN POINTS\nNEXT STEPS (as \"- [owner] task\")"),
     ]
 }
 
