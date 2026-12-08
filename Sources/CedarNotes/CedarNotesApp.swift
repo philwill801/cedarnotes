@@ -90,6 +90,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LaunchLog.log("main window shown")
     }
 
+    /// CI: the main window must stay on screen and resizable when the update
+    /// notice appears, and the app menu must carry "Check for Updates…".
+    func runWindowTest() {
+        NSApp.setActivationPolicy(.regular)
+        showHostedWindow()
+        UpdateMenu.shared.install()
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            guard let w = self.hostedWindow, let vf = (w.screen ?? NSScreen.main)?.visibleFrame else {
+                print("FAIL: no window or screen"); exit(1)
+            }
+            print("INFO: screen visible frame \(vf), window frame at start \(w.frame)")
+            Updater.shared.debugForceAvailable()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                let f = w.frame
+                print("INFO: window frame with the update notice showing: \(f)")
+                check("window stays inside the screen with the update notice", vf.insetBy(dx: -2, dy: -2).contains(f), "\(f) vs \(vf)")
+                check("window is resizable with a minimum size", w.styleMask.contains(.resizable) && w.contentMinSize.width >= 600)
+                let targetW = min(vf.width - 40, 1100), targetH = min(vf.height - 80, 700)
+                w.setContentSize(NSSize(width: targetW, height: targetH))
+                check("window can be made larger", abs(w.contentRect(forFrameRect: w.frame).width - targetW) < 2 && abs(w.contentRect(forFrameRect: w.frame).height - targetH) < 2, "\(w.frame)")
+                w.setContentSize(NSSize(width: 800, height: 520))
+                check("window can be made smaller", abs(w.contentRect(forFrameRect: w.frame).width - 800) < 2 && abs(w.contentRect(forFrameRect: w.frame).height - 520) < 2, "\(w.frame)")
+                let titles = NSApp.mainMenu?.items.first?.submenu?.items.map { $0.title } ?? []
+                print("INFO: app menu: \(titles)")
+                check("app menu has Check for Updates…", titles.contains("Check for Updates…"))
+                check("Check for Updates… sits right after About", titles.first?.hasPrefix("About") == true && titles.dropFirst().first == "Check for Updates…")
+                print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
+                // Leave the window up a moment so a screenshot can be taken.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { exit(failures == 0 ? 0 : 1) }
+            }
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // Dock click with no visible window reopens the main window.
         if !flag { showHostedWindow() }
@@ -101,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) {
             Updater.shared.startAutoChecks()
         }
+        if CommandLine.arguments.contains("--window-test") { runWindowTest(); return }
         // Dock icon always visible while running so it's obvious the app is up;
         // the menu bar icon remains for quick access. The main window opens at
         // launch so there is always something visible.

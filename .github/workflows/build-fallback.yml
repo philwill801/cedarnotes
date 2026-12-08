@@ -57,6 +57,23 @@ jobs:
           ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-install-test "$RUNNER_TEMP/u/new.zip" "$HOME/Applications/CedarNotes.app"
           plutil -extract CFBundleShortVersionString raw "$HOME/Applications/CedarNotes.app/Contents/Info.plist"
 
+      - name: Window and app-menu test with the update notice showing (GUI, screenshots)
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --window-test > "$RUNNER_TEMP/wt.log" 2>&1 &
+          WP=$!
+          sleep 2; screencapture -x "$RUNNER_TEMP/window-before.png" || true
+          sleep 3; screencapture -x "$RUNNER_TEMP/window-notice.png" || true
+          wait $WP; RC=$?
+          cat "$RUNNER_TEMP/wt.log" | grep -E "PASS|FAIL|INFO|SELFTEST"
+          exit $RC
+      - name: Upload window screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-test-screenshots
+          path: ${{ runner.temp }}/window-*.png
+          if-no-files-found: ignore
+
       - name: Thin to arm64 AFTER tests (tests ran on the x86_64 slice of the same build)
         run: bash Scripts/make-release-app.sh
 

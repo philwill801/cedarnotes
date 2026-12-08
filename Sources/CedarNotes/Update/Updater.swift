@@ -135,6 +135,13 @@ final class Updater: ObservableObject {
         """.replacingOccurrences(of: "\\(bundleId)", with: Updater.bundleId)
     }
 
+    /// CI window test: shows the "update available" state without the network.
+    func debugForceAvailable() {
+        let rel = Release(version: "9.9.9", tag: "v9.9.9", zipURL: URL(string: "https://github.com/philwill801/cedarnotes/releases/download/v9.9.9/x.zip")!, notes: "", pageURL: nil)
+        latest = rel
+        phase = .available(version: rel.version)
+    }
+
     // MARK: - Check
 
     private var autoTimer: Timer?

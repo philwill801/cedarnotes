@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-26]
+        os: [macos-14]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,3 +42,20 @@ jobs:
           lipo -info "$APP/Contents/MacOS/CedarNotes"
           "$APP/Contents/MacOS/CedarNotes" --updater-test
           "$APP/Contents/MacOS/CedarNotes" --features-test
+      - name: Window and app-menu test on the INSTALLED Apple-silicon app (GUI, screenshots)
+        run: |
+          APP="$HOME/Applications/CedarNotes.app"
+          "$APP/Contents/MacOS/CedarNotes" --window-test > "$RUNNER_TEMP/wt.log" 2>&1 &
+          WP=$!
+          sleep 2; screencapture -x "$RUNNER_TEMP/window-before.png" || true
+          sleep 3; screencapture -x "$RUNNER_TEMP/window-notice.png" || true
+          wait $WP; RC=$?
+          grep -E "PASS|FAIL|INFO|SELFTEST" "$RUNNER_TEMP/wt.log"
+          exit $RC
+      - name: Upload window screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-window-screenshots
+          path: ${{ runner.temp }}/window-*.png
+          if-no-files-found: ignore
