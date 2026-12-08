@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15  # Xcode 26 SDK: SpeechAnalyzer engine needs it; build stays universal arm64+x86_64 (ship packaging thins to arm64)
+    runs-on: macos-15-intel  # Xcode 26 SDK: SpeechAnalyzer engine needs it; build stays universal arm64+x86_64 (ship packaging thins to arm64)
     steps:
       - uses: actions/checkout@v4
 
@@ -33,9 +33,6 @@ jobs:
       - name: Build CedarNotes.app (full Swift compile)
         run: bash build.sh
 
-      - name: Thin to arm64 (shipping packaging - macOS 27 holds the fat binary)
-        run: bash Scripts/make-release-app.sh
-
       - name: Run importer test suite
         run: bash tests/run-tests.sh
 
@@ -49,6 +46,9 @@ jobs:
       - name: Check diarization helper parses on macOS Python
         run: |
           python3 Resources/diarize.py 2>&1 | grep -q "usage: diarize.py"
+
+      - name: Thin to arm64 AFTER tests (tests ran on the x86_64 slice of the same build)
+        run: bash Scripts/make-release-app.sh
 
       - name: Upload CedarNotes.app
         uses: actions/upload-artifact@v4
