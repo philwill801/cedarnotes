@@ -320,3 +320,49 @@ struct UpdateStrip: View {
         return false
     }
 }
+
+
+/// "Check for Updates…" in the app menu: checks now and answers in a dialog,
+/// so the result never depends on the window layout.
+@MainActor
+final class UpdateMenu: NSObject {
+    static let shared = UpdateMenu()
+
+    func install() {
+        guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return }
+        if appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.checkNow) }) { return }
+        let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkNow), keyEquivalent: "")
+        item.target = self
+        appMenu.insertItem(item, at: min(1, appMenu.items.count))
+    }
+
+    @objc func checkNow() {
+        Task { @MainActor in
+            let u = Updater.shared
+            await u.check(userInitiated: true)
+            let alert = NSAlert()
+            alert.icon = NSApp.applicationIconImage
+            switch u.phase {
+            case .available(let v):
+                alert.messageText = "CedarNotes \(v) is available"
+                alert.informativeText = "You have \(Updater.currentVersion). CedarNotes will quit, swap in the new version and reopen. Because the app is unsigned, macOS will ask you to allow Screen Recording, Microphone, Speech and Accessibility again."
+                alert.addButton(withTitle: "Update now")
+                alert.addButton(withTitle: "Later")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertFirstButtonReturn { await u.installLatest() }
+            case .failed(let m):
+                alert.messageText = "Could not check for updates"
+                alert.informativeText = m
+                alert.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            default:
+                alert.messageText = "CedarNotes is up to date"
+                alert.informativeText = "You have version \(Updater.currentVersion), the newest release."
+                alert.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            }
+        }
+    }
+}

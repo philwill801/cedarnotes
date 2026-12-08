@@ -103,6 +103,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // launch so there is always something visible.
         NSApp.setActivationPolicy(.regular)
         showHostedWindow()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UpdateMenu.shared.install() }
+        // One time: redo People/Companies for existing calls with the stricter filter.
+        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }), !UserDefaults.standard.bool(forKey: "cedarnotes.entities.v2") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                for m in Database.shared.meetings() {
+                    EntityExtractor.refresh(meetingId: m.id, title: m.title)
+                    await Task.yield()
+                }
+                UserDefaults.standard.set(true, forKey: "cedarnotes.entities.v2")
+                AppState.shared.reloadMeetings()
+            }
+        }
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {

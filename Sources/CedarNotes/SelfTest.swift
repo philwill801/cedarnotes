@@ -98,6 +98,15 @@ enum SelfTest {
         let orgs = found?.organizations ?? []
         check("entities: company pulled from imported note", orgs.contains("Alpine Ventures") || orgs.contains("Microsoft"), orgs.joined(separator: ", "))
         check("entities: person pulled from imported note", found?.people.contains("Sarah Chen") == true, (found?.people ?? []).joined(separator: ", "))
+        do {
+            let raw = ["George", "Jamie", "Um", "Christmas", "Uh", "Justin Jory", "Phil Williams", "Hey Jamie", "Justin", "Jesus", "Phil", "Sorry", "Al"]
+            let counts = ["p:George": 3, "p:Jamie": 2, "p:Hey Jamie": 1, "p:Justin": 3, "p:Phil": 4, "p:Justin Jory": 2, "p:Phil Williams": 2]
+            let p = EntityExtractor.cleanPeople(raw, counts: counts)
+            check("entities: filler words, holidays and greetings are not people", !p.contains("Um") && !p.contains("Uh") && !p.contains("Christmas") && !p.contains("Jesus") && !p.contains("Sorry") && !p.contains("Al") && !p.contains("Hey Jamie"), p.joined(separator: ", "))
+            check("entities: real names kept, first names folded into full names", p.contains("Justin Jory") && p.contains("Phil Williams") && p.contains("George") && p.contains("Jamie") && !p.contains("Phil") && !p.contains("Justin"), p.joined(separator: ", "))
+            let o = EntityExtractor.cleanOrgs(["ISO", "IP", "HVAC", "SAS", "JP Morgan", "Alpine Ventures"], counts: ["o:JP Morgan": 1])
+            check("entities: bare acronyms are not companies", o == ["JP Morgan", "Alpine Ventures"], o.joined(separator: ", "))
+        }
 
         do {
             let folder = work.appendingPathComponent("CedarNotes export", isDirectory: true)
