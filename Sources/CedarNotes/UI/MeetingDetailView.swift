@@ -15,9 +15,11 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            FeatureDetailSections(meeting: meeting)
             ScrollViewReader { proxy in
                 ScrollView {
+                    // The feature sections (notes, chat, folders...) scroll with the
+                    // transcript, so a small window can always reach the top.
+                    FeatureDetailSections(meeting: meeting)
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(segments) { segment in
                             TranscriptRow(segment: segment)
@@ -65,14 +67,17 @@ struct MeetingDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
                 }
+                // Follow the live transcript only while this call is being recorded.
+                // On a finished call, jumping to the bottom made scrolling back up
+                // fight the lazy layout (an endless scroll).
                 .onChange(of: segments.count) { _, _ in
-                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    if meeting.id == currentRecordingId { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
                 }
                 .onChange(of: state.liveYou) { _, _ in
-                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    if meeting.id == currentRecordingId { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
                 }
                 .onChange(of: state.liveOthers) { _, _ in
-                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    if meeting.id == currentRecordingId { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
                 }
             }
             Divider()
