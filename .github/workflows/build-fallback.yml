@@ -1,0 +1,57 @@
+name: macOS 15 + Xcode 26 build (fallback when macos-26 runners are unavailable)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15  # Xcode 26 SDK: SpeechAnalyzer engine needs it; build stays universal arm64+x86_64 (ship packaging thins to arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode 26
+        run: |
+          ls -d /Applications/Xcode_26* || true
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version; swift --version; xcrun --show-sdk-version
+
+      - name: Write OAuth client config from repo secret
+        env:
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_OAUTH_CLIENT_JSON" ]; then
+            mkdir -p config
+            printf '%s' "$GOOGLE_OAUTH_CLIENT_JSON" > config/oauth-client.json
+            echo "OAuth client config written: $(sed -n 's/.*\"client_id\"[^\"]*\"\([^\"]*\)\".*/\1/p' config/oauth-client.json | head -1)"
+          else
+            echo "WARNING: GOOGLE_OAUTH_CLIENT_JSON secret absent - placeholder build (calendar connect disabled)"
+          fi
+
+      - name: Build CedarNotes.app (full Swift compile)
+        run: bash build.sh
+
+      - name: Thin to arm64 (shipping packaging - macOS 27 holds the fat binary)
+        run: bash Scripts/make-release-app.sh
+
+      - name: Run importer test suite
+        run: bash tests/run-tests.sh
+
+      - name: Feature areas self-test
+        run: ./CedarNotes.app/Contents/MacOS/CedarNotes --features-test
+
+      - name: In-app updater self-test (versions, release parsing, app swap)
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
+
+      - name: Check diarization helper parses on macOS Python
+        run: |
+          python3 Resources/diarize.py 2>&1 | grep -q "usage: diarize.py"
+
+      - name: Upload CedarNotes.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: CedarNotes-app-xcode26-macos15
+          path: CedarNotes.app
