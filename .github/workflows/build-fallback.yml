@@ -63,8 +63,8 @@ jobs:
           WP=$!
           sleep 2; screencapture -x "$RUNNER_TEMP/window-before.png" || true
           sleep 3; screencapture -x "$RUNNER_TEMP/window-notice.png" || true
-          wait $WP; RC=$?
-          cat "$RUNNER_TEMP/wt.log" | grep -E "PASS|FAIL|INFO|SELFTEST"
+          RC=0; wait $WP || RC=$?
+          tail -60 "$RUNNER_TEMP/wt.log" || true
           exit $RC
       - name: Upload window screenshots
         if: always()
