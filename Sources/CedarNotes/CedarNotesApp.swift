@@ -59,13 +59,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let window = NSWindow(
             contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "CedarNotes"
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+        // The hosting view must not drive the window size: SwiftUI content that
+        // grows (an update notice, long text) used to stretch the window off
+        // the screen and block resizing.
+        let hosting = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+        hosting.sizingOptions = []
+        window.contentView = hosting
+        window.contentMinSize = NSSize(width: 720, height: 480)
+        window.contentMaxSize = NSSize(width: 100000, height: 100000)
+        if let vf = (window.screen ?? NSScreen.main)?.visibleFrame {
+            var f = window.frame
+            f.size.width = min(f.size.width, vf.width)
+            f.size.height = min(f.size.height, vf.height)
+            f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
+            f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
+            window.setFrame(f, display: false)
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         hostedWindow = window
