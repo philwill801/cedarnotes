@@ -60,6 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        // Forget any persisted window or split-view geometry (AppKit keeps it in
+        // this app's defaults under NSWindow Frame / NSSplitView keys).
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame") || key.hasPrefix("NSSplitView") || key.hasPrefix("NSNavigationSplitView") || key.hasPrefix("NSToolbar") {
+            LaunchLog.log("dropping saved geometry key: \(key)")
+            defaults.removeObject(forKey: key)
+        }
         let window = NSWindow(
             contentRect: NSRect(x: 180, y: 160, width: 980, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -103,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.setFrame(f, display: true)
         }
         keepOnScreen()
+        for d in [1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak window] in if let w = window { LaunchLog.log("window frame after \(d)s: \(w.frame), screen: \(String(describing: w.screen?.visibleFrame))") } } }
         for d in [0.2, 0.8, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: keepOnScreen) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in keepOnScreen() }
         // SwiftUI resets the minimum size when it lays out; set it again once shown.
