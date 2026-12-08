@@ -94,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         applyMin()
         for d in [0.3, 1.0, 2.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyMin) }
+        // SwiftUI can reset it at any later layout; put it back whenever it drifts.
+        NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: window, queue: .main) { [weak window] _ in
+            if let w = window, w.contentMinSize.width < 600 { w.contentMinSize = NSSize(width: 720, height: 480) }
+        }
         LaunchLog.log("main window shown")
     }
 
