@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import EventKit
 import Security
 import CSQLCipher
@@ -16,6 +17,7 @@ enum ShareSecrets {
     static let slack = "slackWebhook"
     static let webhook = "genericWebhook"
     static let webhookAuth = "genericWebhookAuth"
+    static let webhookSecret = "genericWebhookSecret"
     static let notion = "notionToken"
     static let apiToken = "localApiToken"
 
@@ -65,6 +67,15 @@ enum ShareSettings {
     }
 }
 
+enum WebhookSigning {
+    /// Lowercase hex HMAC-SHA256 of "<timestamp>.<body>".
+    static func signature(secret: String, timestamp: String, body: Data) -> String {
+        var msg = Data(timestamp.utf8); msg.append(UInt8(ascii: ".")); msg.append(body)
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: Data(secret.utf8)))
+        return mac.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 enum ShareSender {
     struct Outcome { var ok: Bool; var message: String }
 
@@ -103,7 +114,20 @@ enum ShareSender {
         var headers: [String: String] = [:]
         let auth = ShareSecrets.get(ShareSecrets.webhookAuth)
         if !auth.isEmpty { headers["Authorization"] = auth }
-        return await post(url, body: body, headers: headers)
+        let secret = ShareSecrets.get(ShareSecrets.webhookSecret)
+        if !secret.isEmpty {
+            let ts = String(Int(Date().timeIntervalSince1970))
+            headers["X-CedarNotes-Timestamp"] = ts
+            headers["X-CedarNotes-Signature"] = "sha256=" + WebhookSigning.signature(secret: secret, timestamp: ts, body: body)
+        }
+        // Retry up to three times on network errors and 5xx answers.
+        var last = Outcome(ok: false, message: "")
+        for attempt in 0..<3 {
+            last = await post(url, body: body, headers: headers)
+            if last.ok || last.message.hasPrefix("Server answered 4") { break }
+            if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(2_000_000_000 << attempt)) }
+        }
+        return last
     }
 
     static func notion(_ m: ShareMeeting) async -> Outcome {

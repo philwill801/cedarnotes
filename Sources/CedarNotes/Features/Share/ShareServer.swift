@@ -188,8 +188,11 @@ enum MCP {
             tool("list_meetings", "List recorded calls, newest first.", ["limit": ["type": "integer", "description": "Max results, default 20"]], required: []),
             tool("search_meetings", "Search calls by keyword across titles, summaries, people and transcripts.", ["query": ["type": "string"]], required: ["query"]),
             tool("get_meeting", "Get one call with summary, action items and transcript.", ["id": ["type": "integer"]], required: ["id"]),
+            tool("get_transcript", "Get only the transcript of one call.", ["id": ["type": "integer"]], required: ["id"]),
+            tool("search_transcripts", "Search only what was said in calls. Returns matching lines with the call and time.", ["query": ["type": "string"], "limit": ["type": "integer"]], required: ["query"]),
         ]
         if !readOnly {
+            tools.append(tool("set_title", "Rename a call.", ["id": ["type": "integer"], "text": ["type": "string"]], required: ["id", "text"]))
             tools.append(tool("set_summary", "Replace the summary of a call.", ["id": ["type": "integer"], "text": ["type": "string"]], required: ["id", "text"]))
         }
         return tools
@@ -221,6 +224,25 @@ enum MCP {
         case "get_meeting":
             guard let id = intArg("id"), let m = source.allMeetings().first(where: { $0.id == id }) else { return text("meeting not found", error: true) }
             return text(jsonText(ShareAPI.fullObject(m)))
+        case "get_transcript":
+            guard let id = intArg("id"), let m = source.allMeetings().first(where: { $0.id == id }) else { return text("meeting not found", error: true) }
+            return text(jsonText(["id": m.id, "title": m.title, "transcript": m.segments.map { ["t": $0.t, "speaker": $0.channel, "text": $0.text] as [String: Any] }]))
+        case "search_transcripts":
+            guard let q = args["query"] as? String, !q.trimmingCharacters(in: .whitespaces).isEmpty else { return text("query is required", error: true) }
+            let words = q.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            let limit = max(1, min(Int(intArg("limit") ?? 20), 100))
+            var hits: [[String: Any]] = []
+            outer: for m in source.allMeetings() {
+                for seg in m.segments where words.allSatisfy({ seg.text.lowercased().contains($0) }) {
+                    hits.append(["meeting_id": m.id, "title": m.title, "date": ShareFormat.iso(m.startedAt), "t": seg.t, "speaker": seg.channel, "text": seg.text])
+                    if hits.count >= limit { break outer }
+                }
+            }
+            return text(jsonText(["matches": hits]))
+        case "set_title":
+            if config.readOnly { return text("The local server is in read-only mode.", error: true) }
+            guard let id = intArg("id"), let t = args["text"] as? String, !t.isEmpty else { return text("id and text are required", error: true) }
+            return source.setTitle(id: id, title: t) ? text("Title updated.") : text("Update failed.", error: true)
         case "set_summary":
             if config.readOnly { return text("The local server is in read-only mode.", error: true) }
             guard let id = intArg("id"), let t = args["text"] as? String else { return text("id and text are required", error: true) }

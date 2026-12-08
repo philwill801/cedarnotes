@@ -51,6 +51,7 @@ struct ShareRouteView: View {
     @State private var slack = ShareSecrets.get(ShareSecrets.slack)
     @State private var webhook = ShareSecrets.get(ShareSecrets.webhook)
     @State private var webhookAuth = ShareSecrets.get(ShareSecrets.webhookAuth)
+    @State private var webhookSecret = ShareSecrets.get(ShareSecrets.webhookSecret)
     @State private var notionToken = ShareSecrets.get(ShareSecrets.notion)
     @State private var notionParent = ShareSettings.string(ShareSettings.notionParent)
     @State private var notionIsDB = ShareSettings.bool(ShareSettings.notionIsDatabase)
@@ -145,6 +146,9 @@ struct ShareRouteView: View {
             SecureField("Authorization header value (optional)", text: $webhookAuth)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: webhookAuth) { _, v in ShareSecrets.set(v, ShareSecrets.webhookAuth) }
+            SecureField("Signing secret (optional, adds X-CedarNotes-Signature)", text: $webhookSecret)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: webhookSecret) { _, v in ShareSecrets.set(v, ShareSecrets.webhookSecret) }
             Toggle("Include the full transcript", isOn: $webhookTranscript)
                 .onChange(of: webhookTranscript) { _, v in ShareSettings.set(v, ShareSettings.webhookTranscript) }
             Toggle("Send automatically when a call's notes are ready", isOn: $autoWebhook)

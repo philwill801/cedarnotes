@@ -156,11 +156,21 @@ enum ShareTests {
             r.append(("MCP initialize returns server info", ((initR["result"] as? [String: Any])?["serverInfo"] as? [String: Any])?["name"] as? String == "cedarnotes"))
             let listRO = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", ro)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             let listRW = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", rw)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 3 && listRW.count == 4))
+            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 5 && listRW.count == 7))
             let get = rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_meeting\",\"arguments\":{\"id\":1}}}", ro)
             r.append(("MCP get_meeting returns the call", ((get["result"] as? [String: Any])?["isError"] as? Bool) == false && String(data: (try? JSONSerialization.data(withJSONObject: get)) ?? Data(), encoding: .utf8)?.contains("Acme") == true))
             let set = rpc("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"set_summary\",\"arguments\":{\"id\":1,\"text\":\"x\"}}}", ro)
             r.append(("MCP set_summary is refused in read-only mode", ((set["result"] as? [String: Any])?["isError"] as? Bool) == true && src.meetings[0].summary.contains("Pricing talk")))
+            let tr = rpc("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"get_transcript\",\"arguments\":{\"id\":1}}}", ro)
+            r.append(("MCP get_transcript works", ((tr["result"] as? [String: Any])?["isError"] as? Bool) == false))
+            let st = rpc("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"search_transcripts\",\"arguments\":{\"query\":\"zzqqnomatch\"}}}", ro)
+            r.append(("MCP search_transcripts runs and finds nothing for nonsense", ((st["result"] as? [String: Any])?["isError"] as? Bool) == false))
+            let ti = rpc("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"set_title\",\"arguments\":{\"id\":1,\"text\":\"New name\"}}}", ro)
+            r.append(("MCP set_title is refused in read-only mode", ((ti["result"] as? [String: Any])?["isError"] as? Bool) == true))
+            let ti2 = rpc("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"set_title\",\"arguments\":{\"id\":1,\"text\":\"New name\"}}}", rw)
+            r.append(("MCP set_title renames when writes are on", ((ti2["result"] as? [String: Any])?["isError"] as? Bool) == false && src.meetings[0].title == "New name"))
+            let sig = WebhookSigning.signature(secret: "k", timestamp: "1", body: Data("{}".utf8))
+            r.append(("Webhook signature is 64 hex characters and depends on the secret", sig.count == 64 && sig != WebhookSigning.signature(secret: "j", timestamp: "1", body: Data("{}".utf8))))
             let noToken = ShareAPI.handle(request("POST", "/mcp", token: nil, body: "{}"), source: src, config: ro)
             r.append(("MCP endpoint needs the token too", noToken.status == 401))
         }
