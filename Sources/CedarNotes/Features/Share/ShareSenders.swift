@@ -242,7 +242,7 @@ final class RealShareData: ShareDataSource {
     func importTranscript(text: String, title: String) -> String? {
         onMain { () -> String? in
             guard let r = try? TranscriptImport.importText(text, title: title, date: Date()) else { return nil }
-            AppState.shared.reloadMeetings()
+            MainActor.assumeIsolated { AppState.shared.reloadMeetings() }
             return "Imported \(r.segments) lines as call \(r.meetingId): \(r.title)"
         }
     }
