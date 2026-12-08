@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 // Area "Chat" views: sidebar entry (Cmd+J), full chat screen, per-meeting section.
 
@@ -26,6 +28,7 @@ struct ChatRouteView: View {
     @State private var editId: String?
     @State private var newName = ""
     @State private var newPrompt = ""
+    @State private var importedNote = ""
 
     private var scope: ChatScope {
         if choice == "all" { return .all }
@@ -110,6 +113,23 @@ struct ChatRouteView: View {
                         }
                         .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty || newPrompt.trimmingCharacters(in: .whitespaces).isEmpty)
                         Button("Clear") { editId = nil; newName = ""; newPrompt = "" }
+                    }
+                    HStack {
+                        Button("Export my recipes…") {
+                            guard let data = RecipeStore.exportJSON(recipes) else { return }
+                            let panel = NSSavePanel()
+                            panel.nameFieldStringValue = "cedarnotes-recipes.json"
+                            if panel.runModal() == .OK, let url = panel.url { try? data.write(to: url) }
+                        }
+                        Button("Import recipes…") {
+                            let panel = NSOpenPanel()
+                            panel.allowedContentTypes = [.json]
+                            if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
+                                importedNote = "Added \(RecipeStore.importJSON(data)) recipe(s)."
+                                reloadRecipes()
+                            }
+                        }
+                        if !importedNote.isEmpty { Text(importedNote).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
                 .padding(.top, 6)

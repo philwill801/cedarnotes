@@ -18,13 +18,19 @@ enum ChatTests {
         var r: [(String, Bool)] = []
 
         // Recipes: defaults, CRUD, `/` filtering
-        r.append(("six default recipes, each with a prompt", RecipeStore.defaults.count >= 6 && RecipeStore.defaults.allSatisfy { !$0.prompt.isEmpty && !$0.name.isEmpty }))
+        r.append(("six default recipes, each with a prompt", RecipeStore.defaults.count >= 12 && RecipeStore.defaults.allSatisfy { !$0.prompt.isEmpty && !$0.name.isEmpty }))
         let rec = RecipeStore.saveCustom(name: "ZZ test recipe", prompt: "do a thing")
         r.append(("custom recipe saved and listed", RecipeStore.all().contains { $0.id == rec.id } && RecipeStore.custom().contains { $0.id == rec.id }))
         r.append(("slash filter matches a recipe name", RecipeStore.slashFilter("follow").contains { $0.id == "followup" }))
         r.append(("slash filter empty text lists everything", RecipeStore.slashFilter("").count == RecipeStore.all().count))
         r.append(("slash filter no match is empty", RecipeStore.slashFilter("zzzqqq").isEmpty))
+        let exported = RecipeStore.exportJSON([rec, RecipeStore.defaults[0]])
         RecipeStore.deleteCustom(id: rec.id)
+        let n1 = exported.map { RecipeStore.importJSON($0) } ?? -1
+        r.append(("recipe file export then import adds the custom recipe once, not the built-in", n1 == 1 && RecipeStore.custom().contains { $0.name == "ZZ test recipe" }))
+        r.append(("importing the same file again adds nothing", (exported.map { RecipeStore.importJSON($0) } ?? -1) == 0))
+        r.append(("importing junk adds nothing", RecipeStore.importJSON(Data("nope".utf8)) == 0))
+        for c in RecipeStore.custom() where c.name == "ZZ test recipe" { RecipeStore.deleteCustom(id: c.id) }
         r.append(("custom recipe deleted", !RecipeStore.all().contains { $0.id == rec.id }))
 
         // Seeded meetings (cleaned up at the end)
