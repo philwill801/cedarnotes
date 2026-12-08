@@ -62,6 +62,8 @@ final class AppState: ObservableObject {
     private var speakerTagger: SpeakerTagger?
     private var candidateStreak = 0
     private var silenceStreak = 0
+    private var lastSpeechAt = Date()
+    private var sleepObserver: NSObjectProtocol?
     private var permissionsChecked = false
 
     private init() {
@@ -69,6 +71,13 @@ final class AppState: ObservableObject {
         askBeforeRecording = UserDefaults.standard.object(forKey: "askBeforeRecording") as? Bool ?? true
         statusLine = "Starting…"
         startDetector()
+        // Stop and save the recording when the Mac goes to sleep.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, case .recording = self.recording else { return }
+                self.stopRecording()
+            }
+        }
         PermissionModel.shared.refresh()
         // Heavy startup work (Keychain + SQLCipher open) runs off the main
         // thread so first launch can never hang the UI; the window appears
@@ -293,6 +302,7 @@ final class AppState: ObservableObject {
             let title = calEvent?.title.isEmpty == false ? calEvent!.title : MeetingTitle.make(appName: appName)
             let meetingId = Database.shared.createMeeting(appName: appName, title: title)
             let startedAt = Date()
+            lastSpeechAt = startedAt
             // Remember who was invited so speaker names can be suggested later.
             if let event = CalendarMonitor.shared.actionableEvent(recordingTitle: nil), !event.attendees.isEmpty {
                 UserDefaults.standard.set(event.attendees, forKey: "cedarnotes.attendees.\(meetingId)")
@@ -337,15 +347,17 @@ final class AppState: ObservableObject {
                 Task { @MainActor in
                     Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.you.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveYou = ""
+                    self?.lastSpeechAt = Date()
                 }
             }
             youT.onPartial = { [weak self] text in
-                Task { @MainActor in self?.liveYou = text }
+                Task { @MainActor in self?.liveYou = text; self?.lastSpeechAt = Date() }
             }
             othersT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
                     Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.others.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveOthers = ""
+                    self?.lastSpeechAt = Date()
                 }
             }
             othersT.onPartial = { [weak self] text in
@@ -747,6 +759,11 @@ final class AppState: ObservableObject {
         case .recording:
             StartPrompt.shared.close()
             declinedThisCall = false
+            // Nobody has said anything for 10 minutes: stop, manual or automatic.
+            if AutoStopPolicy.shouldStopForSilence(lastSpeech: lastSpeechAt, now: Date()) {
+                stopRecording()
+                return
+            }
             guard !manualSession else { return }
             if detection.active {
                 silenceStreak = 0

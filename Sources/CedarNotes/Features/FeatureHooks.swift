@@ -131,6 +131,7 @@ enum FeatureTests {
         out += LanguageTests.run().map { ("Language: " + $0.0, $0.1) }
         out += VoiceTypingTests.run().map { ("VoiceTyping: " + $0.0, $0.1) }
         out += PeopleTests.run().map { ("People: " + $0.0, $0.1) }
+        out += AutoStopPolicy.tests().map { ("Capture: " + $0.0, $0.1) }
         out += ShareTests.run().map { ("Share: " + $0.0, $0.1) }
         return out
     }
