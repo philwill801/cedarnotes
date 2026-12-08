@@ -68,6 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.title = "CedarNotes"
         window.isReleasedWhenClosed = false
+        // Do not let macOS restore an old saved frame (a past bug saved a huge,
+        // off-screen one); this app always opens at a sane size on screen.
+        window.isRestorable = false
         // The hosting view must not drive the window size: SwiftUI content that
         // grows (an update notice, long text) used to stretch the window off
         // the screen and block resizing.
@@ -87,6 +90,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         hostedWindow = window
+        let keepOnScreen = { [weak window] in
+            guard let w = window, !w.styleMask.contains(.fullScreen), let vf = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+            var f = w.frame
+            let tooBig = f.width > vf.width + 1 || f.height > vf.height + 1
+            let off = f.maxY > vf.maxY + 1 || f.minX < vf.minX - 1 || f.maxX > vf.maxX + 1 || f.minY < vf.minY - 1
+            guard tooBig || off else { return }
+            f.size.width = min(f.width, vf.width)
+            f.size.height = min(f.height, vf.height)
+            f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
+            f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
+            w.setFrame(f, display: true)
+        }
+        keepOnScreen()
+        for d in [0.2, 0.8, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: keepOnScreen) }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in keepOnScreen() }
         // SwiftUI resets the minimum size when it lays out; set it again once shown.
         let applyMin = { [weak window] in
             window?.contentMinSize = NSSize(width: 720, height: 480)

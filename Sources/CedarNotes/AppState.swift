@@ -123,10 +123,22 @@ final class AppState: ObservableObject {
             guard let self else { return }
             for m in Database.shared.meetings() where m.status == "recording" {
                 if case let .recording(id, _, _) = self.recording, id == m.id { continue }
-                Database.shared.endMeeting(id: m.id)
+                // End it where the transcript ends, not "now": a call left open over
+                // a weekend used to show as 101 hours long.
+                Database.shared.setEnded(id: m.id, at: DurationFix.endForUnfinished(started: m.startedAt, lastSegmentT: Database.shared.segments(meetingId: m.id).map { $0.t }.max()))
                 let wav = Database.audioDirectory().appendingPathComponent("meeting-\(m.id).wav")
                 if FileManager.default.fileExists(atPath: wav.path) { _ = AudioVault.encrypt(at: wav) }
                 NSLog("CedarNotes: closed out unfinished recording \(m.id)")
+            }
+            // One-time repair of calls already saved with an absurd length.
+            if !UserDefaults.standard.bool(forKey: "cedarnotes.duration.repair.v1") {
+                for m in Database.shared.meetings() {
+                    guard let e = m.endedAt, DurationFix.isAbsurd(started: m.startedAt, ended: e) else { continue }
+                    let ts = Database.shared.segments(meetingId: m.id).map { $0.t }
+                    guard let last = ts.max() else { continue }
+                    Database.shared.setEnded(id: m.id, at: DurationFix.endForUnfinished(started: m.startedAt, lastSegmentT: last))
+                }
+                UserDefaults.standard.set(true, forKey: "cedarnotes.duration.repair.v1")
             }
             self.reloadMeetings()
 

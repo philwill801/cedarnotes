@@ -227,6 +227,15 @@ final class Database {
         return sqlite3_last_insert_rowid(db)
     }
 
+    /// Set when a call really ended (used to close out calls a quit or crash left open).
+    func setEnded(id: Int64, at date: Date) {
+        let stmt = prepare("UPDATE meetings SET ended_at = ?, status = 'done' WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, date.timeIntervalSince1970)
+        sqlite3_bind_int64(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
     func endMeeting(id: Int64) {
         let stmt = prepare("UPDATE meetings SET ended_at = ?, status = 'done' WHERE id = ?;")
         defer { sqlite3_finalize(stmt) }
