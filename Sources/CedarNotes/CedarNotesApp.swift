@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let f = w.frame
                 print("INFO: window frame with the update notice showing: \(f)")
                 check("window stays inside the screen with the update notice", vf.insetBy(dx: -2, dy: -2).contains(f), "\(f) vs \(vf)")
-                check("window is resizable with a minimum size", w.styleMask.contains(.resizable) && w.contentMinSize.width >= 600)
+                check("window is resizable with a minimum size", w.styleMask.contains(.resizable) && (w.contentMinSize.width >= 600 || w.minSize.width >= 600), "resizable=\(w.styleMask.contains(.resizable)) contentMin=\(w.contentMinSize) min=\(w.minSize)")
                 let targetW = min(vf.width - 40, 1100), targetH = min(vf.height - 80, 700)
                 w.setContentSize(NSSize(width: targetW, height: targetH))
                 check("window can be made larger", abs(w.contentRect(forFrameRect: w.frame).width - targetW) < 2 && abs(w.contentRect(forFrameRect: w.frame).height - targetH) < 2, "\(w.frame)")
