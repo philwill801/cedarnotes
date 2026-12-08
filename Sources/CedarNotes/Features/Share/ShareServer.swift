@@ -32,6 +32,11 @@ protocol ShareDataSource: AnyObject {
     func allMeetings() -> [ShareMeeting]
     func setSummary(id: Int64, summary: String) -> Bool
     func setTitle(id: Int64, title: String) -> Bool
+    func agentBrief() -> String
+}
+
+extension ShareDataSource {
+    func agentBrief() -> String { AgentBrief.build(meetings: allMeetings(), profile: PeopleProfile()) }
 }
 
 struct ShareServerConfig {
@@ -188,6 +193,7 @@ enum MCP {
             tool("list_meetings", "List recorded calls, newest first.", ["limit": ["type": "integer", "description": "Max results, default 20"]], required: []),
             tool("search_meetings", "Search calls by keyword across titles, summaries, people and transcripts.", ["query": ["type": "string"]], required: ["query"]),
             tool("get_meeting", "Get one call with summary, action items and transcript.", ["id": ["type": "integer"]], required: ["id"]),
+            tool("get_agent_brief", "A brief of who the user is, who they work with and what they work on, built from their calls on this Mac.", [String: Any](), required: []),
             tool("get_transcript", "Get only the transcript of one call.", ["id": ["type": "integer"]], required: ["id"]),
             tool("search_transcripts", "Search only what was said in calls. Returns matching lines with the call and time.", ["query": ["type": "string"], "limit": ["type": "integer"]], required: ["query"]),
         ]
@@ -224,6 +230,8 @@ enum MCP {
         case "get_meeting":
             guard let id = intArg("id"), let m = source.allMeetings().first(where: { $0.id == id }) else { return text("meeting not found", error: true) }
             return text(jsonText(ShareAPI.fullObject(m)))
+        case "get_agent_brief":
+            return text(source.agentBrief())
         case "get_transcript":
             guard let id = intArg("id"), let m = source.allMeetings().first(where: { $0.id == id }) else { return text("meeting not found", error: true) }
             return text(jsonText(["id": m.id, "title": m.title, "transcript": m.segments.map { ["t": $0.t, "speaker": $0.channel, "text": $0.text] as [String: Any] }]))

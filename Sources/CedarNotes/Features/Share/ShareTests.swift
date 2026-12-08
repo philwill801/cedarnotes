@@ -156,7 +156,7 @@ enum ShareTests {
             r.append(("MCP initialize returns server info", ((initR["result"] as? [String: Any])?["serverInfo"] as? [String: Any])?["name"] as? String == "cedarnotes"))
             let listRO = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", ro)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             let listRW = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", rw)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 5 && listRW.count == 7))
+            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 6 && listRW.count == 8))
             let get = rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_meeting\",\"arguments\":{\"id\":1}}}", ro)
             r.append(("MCP get_meeting returns the call", ((get["result"] as? [String: Any])?["isError"] as? Bool) == false && String(data: (try? JSONSerialization.data(withJSONObject: get)) ?? Data(), encoding: .utf8)?.contains("Acme") == true))
             let set = rpc("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"set_summary\",\"arguments\":{\"id\":1,\"text\":\"x\"}}}", ro)
@@ -171,6 +171,12 @@ enum ShareTests {
             r.append(("MCP set_title renames when writes are on", ((ti2["result"] as? [String: Any])?["isError"] as? Bool) == false && src.meetings[0].title == "New name"))
             let sig = WebhookSigning.signature(secret: "k", timestamp: "1", body: Data("{}".utf8))
             r.append(("Webhook signature is 64 hex characters and depends on the secret", sig.count == 64 && sig != WebhookSigning.signature(secret: "j", timestamp: "1", body: Data("{}".utf8))))
+            let ab = rpc("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"get_agent_brief\",\"arguments\":{}}}", ro)
+            r.append(("MCP get_agent_brief answers", ((ab["result"] as? [String: Any])?["isError"] as? Bool) == false))
+            let many = (0..<4).map { i in ShareMeeting(id: Int64(i), title: "Roadmap review", appName: "Zoom", startedAt: Date(), endedAt: nil, summary: "Discussed roadmap planning and pricing", segments: [], people: ["Ana Cruz", "Bo Lee"], orgs: ["Acme Corp"]) }
+            let brief = AgentBrief.build(meetings: many, profile: PeopleProfile(role: "Founder", company: "", glossary: "", style: "concise", length: "medium"))
+            r.append(("Agent brief lists relationships, companies, topics and the role", brief.contains("Ana Cruz (4 calls)") && brief.contains("Acme Corp") && brief.contains("roadmap") && brief.contains("Role: Founder")))
+            r.append(("Agent brief refuses to guess with fewer than 3 calls", AgentBrief.build(meetings: Array(many.prefix(2)), profile: PeopleProfile()).contains("Not enough calls")))
             let noToken = ShareAPI.handle(request("POST", "/mcp", token: nil, body: "{}"), source: src, config: ro)
             r.append(("MCP endpoint needs the token too", noToken.status == 401))
         }

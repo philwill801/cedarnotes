@@ -227,6 +227,9 @@ final class RealShareData: ShareDataSource {
     func setTitle(id: Int64, title: String) -> Bool {
         onMain { () -> Bool in Database.shared.setTitle(meetingId: id, title: title); return true }
     }
+    func agentBrief() -> String {
+        onMain { AgentBrief.build(meetings: ShareStore.all(), profile: PeopleStore.profile()) }
+    }
 }
 
 /// Owns the local server's lifecycle.
