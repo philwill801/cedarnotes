@@ -93,13 +93,11 @@ enum EntityExtractor {
         var out: [String] = []
         for r in raw {
             let name = r.trimmingCharacters(in: .whitespaces)
-            let n = counts["o:" + r] ?? 1
             guard let first = name.first, first.isUppercase, name.count >= 4 || name.contains(" ") else { continue }
             if notOrgs.contains(name.lowercased()) { continue }
             let words = name.split(separator: " ")
             // Bare acronyms (ISO, HVAC, IP) are almost never company names in a transcript.
             if words.count == 1 && name == name.uppercased() { continue }
-            if words.count == 1 && n < 2 { continue }
             if !out.contains(where: { $0.lowercased() == name.lowercased() }) { out.append(name) }
         }
         return out
