@@ -38,6 +38,7 @@ final class FeatureNav: ObservableObject {
 struct FeatureSidebarLinks: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            PaletteHost()
             NotesSidebarLink()
             ChatSidebarLink()
             LibrarySidebarLink()
@@ -124,6 +125,7 @@ enum FeatureTests {
     @MainActor static func run() -> [(String, Bool)] {
         var out: [(String, Bool)] = []
         out += NotesTests.run().map { ("Notes: " + $0.0, $0.1) }
+        out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }
         out += PrepTests.run().map { ("Prep: " + $0.0, $0.1) }
