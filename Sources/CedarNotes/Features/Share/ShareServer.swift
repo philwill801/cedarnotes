@@ -37,6 +37,7 @@ protocol ShareDataSource: AnyObject {
     func folders() -> [[String: String]]
     func createFolder(name: String) -> String?
     func trashMeeting(id: Int64) -> Bool
+    func importTranscript(text: String, title: String) -> String?
 }
 
 extension ShareDataSource {
@@ -44,6 +45,7 @@ extension ShareDataSource {
     func folders() -> [[String: String]] { [] }
     func createFolder(name: String) -> String? { nil }
     func trashMeeting(id: Int64) -> Bool { false }
+    func importTranscript(text: String, title: String) -> String? { nil }
     func agentBrief() -> String { AgentBrief.build(meetings: allMeetings(), profile: PeopleProfile()) }
 }
 
@@ -208,6 +210,7 @@ enum MCP {
             tool("search_transcripts", "Search only what was said in calls. Returns matching lines with the call and time.", ["query": ["type": "string"], "limit": ["type": "integer"]], required: ["query"]),
         ]
         if !readOnly {
+            tools.append(tool("import_transcript", "Add a call from transcript text (WebVTT, SRT, Teams or plain text). Nothing leaves this Mac.", ["text": ["type": "string"], "title": ["type": "string"]], required: ["text"]))
             tools.append(tool("create_folder", "Create a folder.", ["name": ["type": "string"]], required: ["name"]))
             tools.append(tool("delete_meeting", "Move a call to Trash (restorable from the app).", ["id": ["type": "integer"]], required: ["id"]))
             tools.append(tool("set_title", "Rename a call.", ["id": ["type": "integer"], "text": ["type": "string"]], required: ["id", "text"]))
@@ -246,6 +249,11 @@ enum MCP {
             return text(jsonText(["templates": source.templates()]))
         case "list_folders":
             return text(jsonText(["folders": source.folders()]))
+        case "import_transcript":
+            if config.readOnly { return text("The local server is in read-only mode.", error: true) }
+            guard let t = args["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text("text is required", error: true) }
+            if let result = source.importTranscript(text: t, title: args["title"] as? String ?? "") { return text(result) }
+            return text("Could not import: no speech found, or a call with that title and date already exists.", error: true)
         case "create_folder":
             if config.readOnly { return text("The local server is in read-only mode.", error: true) }
             guard let n = args["name"] as? String, !n.trimmingCharacters(in: .whitespaces).isEmpty else { return text("name is required", error: true) }

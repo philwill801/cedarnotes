@@ -239,6 +239,13 @@ final class RealShareData: ShareDataSource {
     func trashMeeting(id: Int64) -> Bool {
         onMain { () -> Bool in LibraryStore.trash(id: id); return true }
     }
+    func importTranscript(text: String, title: String) -> String? {
+        onMain { () -> String? in
+            guard let r = try? TranscriptImport.importText(text, title: title, date: Date()) else { return nil }
+            AppState.shared.reloadMeetings()
+            return "Imported \(r.segments) lines as call \(r.meetingId): \(r.title)"
+        }
+    }
     func agentBrief() -> String {
         onMain { AgentBrief.build(meetings: ShareStore.all(), profile: PeopleStore.profile()) }
     }

@@ -156,7 +156,7 @@ enum ShareTests {
             r.append(("MCP initialize returns server info", ((initR["result"] as? [String: Any])?["serverInfo"] as? [String: Any])?["name"] as? String == "cedarnotes"))
             let listRO = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", ro)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             let listRW = ((rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", rw)["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 8 && listRW.count == 12))
+            r.append(("MCP tool list hides set_summary in read-only mode", listRO.count == 8 && listRW.count == 13))
             let get = rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_meeting\",\"arguments\":{\"id\":1}}}", ro)
             r.append(("MCP get_meeting returns the call", ((get["result"] as? [String: Any])?["isError"] as? Bool) == false && String(data: (try? JSONSerialization.data(withJSONObject: get)) ?? Data(), encoding: .utf8)?.contains("Acme") == true))
             let set = rpc("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"set_summary\",\"arguments\":{\"id\":1,\"text\":\"x\"}}}", ro)
@@ -177,6 +177,8 @@ enum ShareTests {
             let brief = AgentBrief.build(meetings: many, profile: PeopleProfile(role: "Founder", company: "", glossary: "", style: "concise", length: "medium"))
             r.append(("Agent brief lists relationships, companies, topics and the role", brief.contains("Ana Cruz (4 calls)") && brief.contains("Acme Corp") && brief.contains("roadmap") && brief.contains("Role: Founder")))
             r.append(("Agent brief refuses to guess with fewer than 3 calls", AgentBrief.build(meetings: Array(many.prefix(2)), profile: PeopleProfile()).contains("Not enough calls")))
+            let imp = rpc("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"import_transcript\",\"arguments\":{\"text\":\"hello\"}}}", ro)
+            r.append(("MCP import_transcript is refused in read-only mode", ((imp["result"] as? [String: Any])?["isError"] as? Bool) == true))
             let noToken = ShareAPI.handle(request("POST", "/mcp", token: nil, body: "{}"), source: src, config: ro)
             r.append(("MCP endpoint needs the token too", noToken.status == 401))
         }
