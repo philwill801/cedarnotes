@@ -1,0 +1,44 @@
+name: verify published release (Apple silicon, real download, real update path)
+
+on:
+  push:
+    paths: ['.github/release-under-test.txt']
+  workflow_dispatch:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the published zips (exactly what Phil downloads)
+        run: |
+          TAG=$(tr -d '[:space:]' < .github/release-under-test.txt)
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/v"
+          curl -fsSL -o "$RUNNER_TEMP/v/old.zip" https://github.com/philwill801/cedarnotes/releases/download/v0.5.0/cedarnotes-v0.5.0.zip
+          curl -fsSL -o "$RUNNER_TEMP/v/new.zip" "https://github.com/philwill801/cedarnotes/releases/download/$TAG/cedarnotes-${TAG}.zip"
+          uname -m; sw_vers -productVersion
+      - name: Install v0.5.0 like Phil has it
+        run: |
+          mkdir -p "$HOME/Applications"
+          ditto -x -k "$RUNNER_TEMP/v/old.zip" "$RUNNER_TEMP/v/oldx"
+          cp -R "$RUNNER_TEMP/v/oldx/CedarNotes.app" "$HOME/Applications/CedarNotes.app"
+          plutil -extract CFBundleShortVersionString raw "$HOME/Applications/CedarNotes.app/Contents/Info.plist"
+      - name: Run the update path from 0.5.0 (unpack, checks, swap) with the new build
+        run: |
+          ditto -x -k "$RUNNER_TEMP/v/new.zip" "$RUNNER_TEMP/v/newx"
+          chmod +x "$RUNNER_TEMP/v/newx/CedarNotes.app/Contents/MacOS/CedarNotes" || true
+          file "$RUNNER_TEMP/v/newx/CedarNotes.app/Contents/MacOS/CedarNotes"
+          "$RUNNER_TEMP/v/newx/CedarNotes.app/Contents/MacOS/CedarNotes" --updater-install-test "$RUNNER_TEMP/v/new.zip" "$HOME/Applications/CedarNotes.app"
+      - name: Launch checks on the INSTALLED app
+        run: |
+          APP="$HOME/Applications/CedarNotes.app"
+          plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"
+          codesign --verify --deep --strict "$APP" && echo "codesign ok"
+          lipo -info "$APP/Contents/MacOS/CedarNotes"
+          "$APP/Contents/MacOS/CedarNotes" --updater-test
+          "$APP/Contents/MacOS/CedarNotes" --features-test

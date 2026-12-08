@@ -22,6 +22,9 @@ struct CedarNotesApp: App {
         if SelfTest.speakerTagTestInvoked { SelfTest.runSpeakerTagTest() }
         if SelfTest.dbkeyTestInvoked { SelfTest.runDBKeyTest() }
         if SelfTest.updaterTestInvoked { SelfTest.runUpdaterTest() }
+        if let i = CommandLine.arguments.firstIndex(of: "--updater-install-test"), CommandLine.arguments.count > i + 2 {
+            SelfTest.runUpdaterInstallTest(zip: CommandLine.arguments[i + 1], target: CommandLine.arguments[i + 2])
+        }
         if CommandLine.arguments.contains("--features-test") { MainActor.assumeIsolated { FeatureTests.runAndExit() } }
     }
 

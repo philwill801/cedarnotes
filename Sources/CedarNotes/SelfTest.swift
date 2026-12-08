@@ -1233,3 +1233,60 @@ extension SelfTest {
         exit(failures == 0 ? 0 : 1)
     }
 }
+
+// MARK: - --updater-install-test ZIP TARGET.app
+// Runs the same steps the in-app "Update now" runs after the download, on a real
+// release zip and a real older app: unpack with ditto, find the app, check bundle id
+// and that it is newer than TARGET, then run the swap script with a sleeping "app".
+extension SelfTest {
+    @MainActor
+    static func runUpdaterInstallTest(zip: String, target: String) -> Never {
+        var failures = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
+            if !ok { failures += 1 }
+        }
+        let fm = FileManager.default
+        let work = NSTemporaryDirectory() + "cedarnotes-inst-\(UUID().uuidString)"
+        let out = work + "/out"
+        try? fm.createDirectory(atPath: out, withIntermediateDirectories: true)
+        let rc = (try? Updater.run("/usr/bin/ditto", ["-x", "-k", zip, out])) ?? -1
+        check("release zip unpacks with ditto", rc == 0)
+        let found = Updater.findApp(in: URL(fileURLWithPath: out))
+        check("zip contains CedarNotes.app", found != nil)
+        guard let newApp = found else { print("SELFTEST: FAILED"); exit(1) }
+        let newInfo = NSDictionary(contentsOf: newApp.appendingPathComponent("Contents/Info.plist"))
+        let oldInfo = NSDictionary(contentsOf: URL(fileURLWithPath: target).appendingPathComponent("Contents/Info.plist"))
+        let newV = newInfo?["CFBundleShortVersionString"] as? String ?? ""
+        let oldV = oldInfo?["CFBundleShortVersionString"] as? String ?? ""
+        print("INFO: updating \(oldV) -> \(newV)")
+        check("bundle id is CedarNotes", newInfo?["CFBundleIdentifier"] as? String == Updater.bundleId)
+        check("new version is newer than the installed one", Updater.isNewer(newV, than: oldV), "\(newV) vs \(oldV)")
+        let bin = newApp.appendingPathComponent("Contents/MacOS/CedarNotes").path
+        check("binary is executable", fm.isExecutableFile(atPath: bin))
+        check("diarization setup script is executable", fm.isExecutableFile(atPath: newApp.appendingPathComponent("Contents/Resources/setup-diarization.sh").path))
+        _ = try? Updater.run("/usr/bin/xattr", ["-cr", newApp.path])
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["2"]
+        try? sleeper.run()
+        let logPath = work + "/update.log"
+        let script = Updater.swapScript(pid: sleeper.processIdentifier, newApp: newApp.path, target: target, log: logPath)
+        let scriptPath = work + "/swap.sh"
+        try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/bash")
+        sh.arguments = [scriptPath]
+        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
+        try? sh.run()
+        sh.waitUntilExit()
+        let after = NSDictionary(contentsOf: URL(fileURLWithPath: target).appendingPathComponent("Contents/Info.plist"))
+        check("installed app is now the new version", after?["CFBundleShortVersionString"] as? String == newV && sh.terminationStatus == 0,
+              "rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
+        check("installed binary is executable", fm.isExecutableFile(atPath: target + "/Contents/MacOS/CedarNotes"))
+        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
+        print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
+        exit(failures == 0 ? 0 : 1)
+    }
+}
