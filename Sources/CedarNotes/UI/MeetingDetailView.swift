@@ -83,6 +83,7 @@ struct MeetingDetailView: View {
             Divider()
             askSection
         }
+        .onExitCommand { if meeting.id != currentRecordingId { leaveNote() } }
         .onAppear(perform: reload)
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
             if meeting.id == currentRecordingId || state.workingOnMeeting.contains(meeting.id) {
@@ -118,6 +119,11 @@ struct MeetingDetailView: View {
         }
     }
 
+    private func leaveNote() {
+        FeatureNav.shared.route = nil
+        state.selectedMeetingId = nil
+    }
+
     private var currentRecordingId: Int64? {
         if case let .recording(id, _, _) = state.recording { return id }
         return nil
@@ -146,6 +152,17 @@ struct MeetingDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // A way out that never depends on the sidebar being visible.
+            if meeting.id != currentRecordingId {
+                Button {
+                    leaveNote()
+                } label: {
+                    Label("All calls", systemImage: "chevron.left")
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.escape, modifiers: [])
+                .help("Back to the list of calls (Esc)")
+            }
             HStack(alignment: .top, spacing: 12) {
                 AppBubble(appName: meeting.appName, size: 40)
                 VStack(alignment: .leading, spacing: 3) {

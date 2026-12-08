@@ -11,15 +11,18 @@ struct ContentView: View {
     @State private var query: String = ""
     @State private var hits: [SearchHit] = []
     @State private var searching = false
+    @State private var columns: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 250, ideal: 285)
         } detail: {
             detail
         }
         .tint(CedarTheme.accent)
+        // Leaving a note always brings the list of calls back.
+        .onChange(of: state.selectedMeetingId) { _, new in if new == nil { columns = .all } }
         .onChange(of: query) { _, newValue in
             if newValue.isEmpty { hits = [] }
         }
