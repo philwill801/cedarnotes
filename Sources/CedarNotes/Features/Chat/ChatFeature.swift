@@ -66,6 +66,7 @@ enum ChatTests {
         } else {
             r.append(("fallback quotes a line with its timestamp", false))
         }
+        r.append(("citations carry the call's date, and answers and context show it", ChatEngine.citations(from: ranked).allSatisfy { $0.date != nil } && ChatEngine.contextString(ranked: ranked).contains(ChatEngine.dateLabel(ranked[0].0.startedAt)) && (ChatEngine.fallbackAnswer(ranked: ranked, limit: 1) ?? "").contains(ChatEngine.dateLabel(ranked[0].0.startedAt))))
         r.append(("citations point at the meeting and time", ChatEngine.citations(from: ranked).first.map { $0.meetingId == a && $0.t == 12 } ?? false))
 
         // Rewrite then Undo restores the original summary

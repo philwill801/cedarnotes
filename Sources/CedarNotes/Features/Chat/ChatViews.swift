@@ -199,7 +199,7 @@ struct ChatConversationView: View {
                                         .font(.callout)
                                         .textSelection(.enabled)
                                     ForEach(msg.citations) { c in
-                                        Text("from \(c.title)\(c.t.map { ", " + Database.formatClock($0) } ?? "")\(c.quote.isEmpty ? "" : ": \"" + c.quote + "\"")")
+                                        Text("from \(c.title)\(c.date.map { ", " + ChatEngine.dateLabel($0) } ?? "")\(c.t.map { ", " + Database.formatClock($0) } ?? "")\(c.quote.isEmpty ? "" : ": \"" + c.quote + "\"")")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }

@@ -103,6 +103,7 @@ struct ChatCitation: Codable, Identifiable, Hashable {
     var title: String
     var t: TimeInterval?
     var quote: String
+    var date: Date? = nil
 }
 
 /// Conversation persistence and summary-rewrite undo, in the shared kv store.

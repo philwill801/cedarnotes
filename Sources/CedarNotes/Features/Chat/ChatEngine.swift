@@ -32,7 +32,7 @@ enum ChatEngine {
         ranked.map { (p, _) in
             let when = p.t.map { ", " + Database.formatClock($0) } ?? ""
             let kind = p.kind == .transcript ? "transcript" : (p.kind == .summary ? "summary" : "private notes")
-            return "[\(p.meetingTitle)\(when), \(kind)]\n\(p.text)"
+            return "[\(p.meetingTitle), \(dateLabel(p.startedAt))\(when), \(kind)]\n\(p.text)"
         }.joined(separator: "\n\n")
     }
 
@@ -43,7 +43,7 @@ enum ChatEngine {
         var lines = ["No local model answered, so here are the closest lines from your meetings:"]
         for (p, _) in top {
             let when = p.t.map { Database.formatClock($0) + " " } ?? ""
-            lines.append("- \(p.meetingTitle), \(when)\"\(firstLine(p.text))\"")
+            lines.append("- \(p.meetingTitle) (\(dateLabel(p.startedAt))), \(when)\"\(firstLine(p.text))\"")
         }
         return lines.joined(separator: "\n")
     }
@@ -55,10 +55,16 @@ enum ChatEngine {
         for (p, _) in ranked {
             let key = "\(p.meetingId)-\(p.t.map { String(Int($0)) } ?? "x")-\(p.kind.rawValue)"
             guard seen.insert(key).inserted else { continue }
-            out.append(ChatCitation(id: key, meetingId: p.meetingId, title: p.meetingTitle, t: p.t, quote: firstLine(p.text)))
+            out.append(ChatCitation(id: key, meetingId: p.meetingId, title: p.meetingTitle, t: p.t, quote: firstLine(p.text), date: p.startedAt))
             if out.count >= 4 { break }
         }
         return out
+    }
+
+    static func dateLabel(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, yyyy"
+        return f.string(from: d)
     }
 
     static func firstLine(_ s: String) -> String {
