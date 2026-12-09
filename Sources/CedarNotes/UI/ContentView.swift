@@ -35,6 +35,7 @@ struct ContentView: View {
     // MARK: - Sidebar
 
     private var sidebar: some View {
+        GeometryReader { geo in
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 AppIconMark(size: 30)
@@ -76,9 +77,11 @@ struct ContentView: View {
 
             Divider()
 
-            FeatureSidebarLinks()
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
+            CappedScroll(maxHeight: geo.size.height * 0.3) {
+                FeatureSidebarLinks()
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+            }
 
             List(selection: selection) {
                 if !hits.isEmpty {
@@ -110,9 +113,12 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
+            .frame(minHeight: 0)
 
             Divider()
 
+            CappedScroll(maxHeight: geo.size.height * 0.3) {
+            VStack(spacing: 0) {
             PermissionStrip()
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
@@ -155,6 +161,11 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            }
+            }
+        }
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        .clipped()
         }
     }
 

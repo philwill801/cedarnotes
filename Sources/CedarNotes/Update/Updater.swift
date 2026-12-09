@@ -341,6 +341,25 @@ final class UpdateMenu: NSObject {
         let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkNow), keyEquivalent: "")
         item.target = self
         appMenu.insertItem(item, at: min(1, appMenu.items.count))
+        if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.resetLayout) }) {
+            let reset = NSMenuItem(title: "Reset Window Layout", action: #selector(UpdateMenu.resetLayout), keyEquivalent: "")
+            reset.target = self
+            appMenu.insertItem(reset, at: min(2, appMenu.items.count))
+        }
+    }
+
+    /// Forgets any saved window or split-view geometry and puts the window back at a normal size, centered.
+    @objc func resetLayout() {
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame") || key.hasPrefix("NSSplitView") || key.hasPrefix("NSNavigationSplitView") || key.hasPrefix("NSToolbar") {
+            defaults.removeObject(forKey: key)
+        }
+        guard let w = NSApp.windows.first(where: { $0.title == "CedarNotes" && $0.canBecomeMain }) ?? NSApp.mainWindow,
+              let vf = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        if w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }
+        let width = min(1100, vf.width - 40), height = min(760, vf.height - 40)
+        let frame = NSRect(x: vf.midX - width / 2, y: vf.midY - height / 2, width: width, height: height)
+        w.setFrame(frame, display: true, animate: true)
     }
 
     @objc func checkNow() {
