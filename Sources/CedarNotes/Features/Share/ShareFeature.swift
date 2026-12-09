@@ -76,6 +76,8 @@ struct ShareRouteView: View {
                 Divider()
                 AutoExportSection()
                 Divider()
+                ShareCRMSection()
+                Divider()
                 slackSection
                 Divider()
                 webhookSection
