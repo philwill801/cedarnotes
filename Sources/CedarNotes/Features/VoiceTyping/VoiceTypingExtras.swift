@@ -75,7 +75,24 @@ enum AutoWords {
     }
 }
 
+enum AutoWordsStore {
+    /// Names found in the last few finished calls that the dictionary lacks.
+    static func fromRecentCalls(known: [VoiceTypingCleanup.Entry], calls: Int = 8) -> [String] {
+        let recent = Database.shared.meetings().filter { $0.status == "done" }.prefix(calls)
+        let text = recent.map { Database.shared.transcript(meetingId: $0.id) }.joined(separator: "\n")
+        return AutoWords.suggestions(from: text, knownDictionary: known)
+    }
+    /// The dictionary text with "word => word" appended (kept as typed so heard-as-spelled words are biased).
+    static func appended(_ dictionaryText: String, word: String) -> String {
+        let line = "\(word) => \(word)"
+        if dictionaryText.contains(line) { return dictionaryText }
+        return dictionaryText.isEmpty || dictionaryText.hasSuffix("\n") ? dictionaryText + line : dictionaryText + "\n" + line
+    }
+}
+
 struct VoiceTypingExtrasSection: View {
+    @ObservedObject private var settings = VoiceTypingSettings.shared
+    @State private var suggestions: [String] = []
     @State private var rules = AppStyleRules.rules
     @State private var days = DictationHistory.retentionDays
     @State private var entries = DictationHistory.load()
@@ -86,6 +103,14 @@ struct VoiceTypingExtrasSection: View {
             TextEditor(text: $rules).font(.system(.body, design: .monospaced)).frame(height: 70)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.3)))
                 .onChange(of: rules) { _, v in AppStyleRules.rules = v }
+            Text("Names to add").font(.headline).padding(.top, 4)
+            Text("Names that showed up in your recent calls and are not in your dictionary yet.").font(.callout).foregroundStyle(.secondary)
+            if suggestions.isEmpty { Text("None right now.").font(.callout).foregroundStyle(.secondary) }
+            ForEach(suggestions, id: \.self) { w in
+                HStack { Text(w); Spacer()
+                    Button("Add") { settings.dictionaryText = AutoWordsStore.appended(settings.dictionaryText, word: w); suggestions.removeAll { $0 == w } }
+                        .controlSize(.small) }
+            }
             Text("Dictation history").font(.headline).padding(.top, 4)
             Picker("Keep for", selection: $days) {
                 Text("Don't keep").tag(0); Text("1 day").tag(1); Text("7 days").tag(7); Text("30 days").tag(30)
@@ -102,6 +127,7 @@ struct VoiceTypingExtrasSection: View {
             }
             if !entries.isEmpty { Button("Clear history") { DictationHistory.clear(); entries = [] }.controlSize(.small) }
         }
+        .onAppear { suggestions = AutoWordsStore.fromRecentCalls(known: settings.dictionary) }
     }
 }
 
@@ -117,6 +143,7 @@ enum VoiceTypingExtrasTests {
             ("VoiceTyping: retention 0 keeps nothing", DictationHistory.prune([fresh], now: now, days: 0).isEmpty),
             ("VoiceTyping: app rule matches by name", AppStyleRules.style(forApp: "Slack", rules: rules, fallback: .bullets) == .casual && AppStyleRules.style(forApp: "Apple Mail", rules: rules, fallback: .casual) == .formal),
             ("VoiceTyping: unknown app or bad rule falls back", AppStyleRules.style(forApp: "Notes", rules: rules, fallback: .bullets) == .bullets),
+            ("VoiceTyping: add appends one dictionary line, once", AutoWordsStore.appended("a => b", word: "Priya") == "a => b\nPriya => Priya" && AutoWordsStore.appended("Priya => Priya", word: "Priya") == "Priya => Priya" && AutoWordsStore.appended("", word: "X") == "X => X"),
             ("VoiceTyping: auto-add suggests new names, skips known", words.contains("Priya") && words.contains("CedarNotes") && !words.contains("Marcus")),
         ]
     }
