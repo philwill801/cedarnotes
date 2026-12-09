@@ -54,6 +54,7 @@ final class PrepModel: ObservableObject {
             self.refreshing = false
             self.tick += 1
             self.scheduleNotifications()
+            PreBrief.refresh(events: merged, model: self)
         }
     }
 
