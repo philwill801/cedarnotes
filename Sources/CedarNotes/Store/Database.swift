@@ -236,6 +236,22 @@ final class Database {
         sqlite3_step(stmt)
     }
 
+    /// Split a finished call in two at `at` seconds into it (two back-to-back calls recorded as one).
+    /// The second part becomes a new call. Both summaries are cleared so they can be rewritten.
+    /// Returns the new call's id, or nil when the split point is not inside the call.
+    @discardableResult
+    func splitMeeting(id: Int64, at seconds: TimeInterval) -> Int64? {
+        guard seconds > 0, let m = meetings().first(where: { $0.id == id }) else { return nil }
+        let end = m.endedAt ?? m.startedAt.addingTimeInterval(segments(meetingId: id).map { $0.t }.max() ?? 0)
+        let cut = m.startedAt.addingTimeInterval(seconds)
+        guard cut < end else { return nil }
+        let newId = createMeeting(appName: m.appName, title: m.title + " (part 2)")
+        exec("UPDATE meetings SET started_at = \(cut.timeIntervalSince1970), ended_at = \(end.timeIntervalSince1970), status = 'done', summary = '' WHERE id = \(newId);")
+        exec("UPDATE segments SET meeting_id = \(newId), t = t - \(seconds) WHERE meeting_id = \(id) AND t >= \(seconds);")
+        exec("UPDATE meetings SET ended_at = \(cut.timeIntervalSince1970), summary = '' WHERE id = \(id);")
+        return newId
+    }
+
     /// Put a finished call back to recording so more can be added to the same note.
     func reopenMeeting(id: Int64) {
         let stmt = prepare("UPDATE meetings SET ended_at = NULL, status = 'recording' WHERE id = ?;")

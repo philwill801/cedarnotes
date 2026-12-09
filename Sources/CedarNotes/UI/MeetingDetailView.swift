@@ -189,6 +189,23 @@ struct MeetingDetailView: View {
                     StatusPill(text: "Processing", color: CedarTheme.accent, pulsing: true)
                 }
 
+                if meeting.status == "done", currentRecordingId == nil, let mins = meeting.durationMinutesForSplit, mins >= 10 {
+                    Menu {
+                        ForEach(SplitChoices.minutes(total: mins), id: \.self) { m in
+                            Button("After \(m) min") {
+                                if let newId = Database.shared.splitMeeting(id: meeting.id, at: Double(m) * 60) {
+                                    state.reloadMeetings()
+                                    state.summarize(meetingId: meeting.id)
+                                    state.summarize(meetingId: newId)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Split", systemImage: "scissors")
+                    }
+                    .controlSize(.small)
+                    .help("Two calls recorded as one? Split them at a time.")
+                }
                 if meeting.status == "done", currentRecordingId == nil {
                     Button {
                         state.startRecording(appName: meeting.appName, manual: true, resumeMeetingId: meeting.id)
