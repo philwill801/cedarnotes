@@ -63,6 +63,8 @@ final class AppState: ObservableObject {
     private var candidateStreak = 0
     private var silenceStreak = 0
     private var lastSpeechAt = Date()
+    private var recordingStartedAt = Date()
+    private var noCaptureWarned = false
     private var sleepObserver: NSObjectProtocol?
     private var permissionsChecked = false
 
@@ -315,6 +317,8 @@ final class AppState: ObservableObject {
             let meetingId = Database.shared.createMeeting(appName: appName, title: title)
             let startedAt = Date()
             lastSpeechAt = startedAt
+            recordingStartedAt = startedAt
+            noCaptureWarned = false
             // Remember who was invited so speaker names can be suggested later.
             if let event = CalendarMonitor.shared.actionableEvent(recordingTitle: nil), !event.attendees.isEmpty {
                 UserDefaults.standard.set(event.attendees, forKey: "cedarnotes.attendees.\(meetingId)")
@@ -775,6 +779,11 @@ final class AppState: ObservableObject {
             if AutoStopPolicy.shouldStopForSilence(lastSpeech: lastSpeechAt, now: Date()) {
                 stopRecording()
                 return
+            }
+            if AutoStopPolicy.shouldWarnNoCapture(startedAt: recordingStartedAt, lastSpeech: lastSpeechAt, now: Date(), alreadyWarned: noCaptureWarned) {
+                noCaptureWarned = true
+                statusLine = "Nothing heard yet. Check the mic and Screen Recording permission, or stop and restart."
+                NSSound.beep()
             }
             guard !manualSession else { return }
             if detection.active {
