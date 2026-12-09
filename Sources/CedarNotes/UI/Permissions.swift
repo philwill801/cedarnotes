@@ -248,6 +248,12 @@ struct PermissionStrip: View {
                     .font(.caption)
                     .foregroundStyle(model.problems.isEmpty ? Color.secondary : Color.orange)
                 Spacer()
+                if !model.problems.isEmpty {
+                    Text("Fix").font(.caption.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange))
+                        .onTapGesture { model.fixAll() }
+                }
             }
         }
         .buttonStyle(.plain)

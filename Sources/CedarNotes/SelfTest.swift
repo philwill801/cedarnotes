@@ -1180,6 +1180,9 @@ extension SelfTest {
         check("call detected: 'Not now' holds until the call ends", decideOnDetectedCall(askFirst: true, declinedThisCall: true, promptShowing: false) == .wait)
         check("call detected: old auto-start when asking is off", decideOnDetectedCall(askFirst: false, declinedThisCall: false, promptShowing: false) == .autoStart)
 
+        let swap = Updater.swapScript(pid: 1, newApp: "/tmp/a", target: "/tmp/b", log: "/tmp/l")
+        check("update re-signs with fixed requirement", swap.contains("-r='designated => identifier \"com.cedarnotes.app\"'"))
+        check("update only resets permissions for old hash-signed builds", swap.contains("STABLE_OLD") && swap.contains("!= \"yes\""))
         let permBox = Box<[PermissionItem]>()
         let permSem = DispatchSemaphore(value: 0)
         Task.detached { permBox.value = await PermissionCheck.run(); permSem.signal() }

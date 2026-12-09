@@ -13,6 +13,10 @@ APP=CedarNotes.app
 BIN="$APP/Contents/MacOS/CedarNotes"
 lipo -thin arm64 "$BIN" -output "$BIN.arm64"
 mv "$BIN.arm64" "$BIN"
-codesign --force --deep --sign - "$APP"
+# Fixed designated requirement: macOS permission grants match on the bundle id
+# instead of a per-build code hash, so they can survive updates.
+codesign --force --deep --sign - -r='designated => identifier "com.cedarnotes.app"' "$APP"
+codesign -d -r- "$APP" 2>&1 | tee /tmp/dr.txt
+grep -q 'designated => identifier "com.cedarnotes.app"' /tmp/dr.txt
 codesign --verify --deep --strict "$APP"
 file "$BIN"

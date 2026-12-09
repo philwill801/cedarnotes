@@ -112,6 +112,10 @@ final class Updater: ObservableObject {
         NEW=\(q(newApp))
         TARGET=\(q(target))
         BACKUP="${TARGET}.old-update"
+        # Old builds were signed by code hash, so their permission entries stop
+        # matching after any update. Builds signed with the fixed requirement keep them.
+        STABLE_OLD=no
+        if codesign -d -r- "$TARGET" 2>&1 | grep -q 'designated => identifier "\(bundleId)"'; then STABLE_OLD=yes; fi
         rm -rf "$BACKUP"
         if [ -e "$TARGET" ]; then mv "$TARGET" "$BACKUP" || { echo "cannot move old app"; exit 1; }; fi
         if ! cp -R "$NEW" "$TARGET"; then
@@ -122,8 +126,8 @@ final class Updater: ObservableObject {
           exit 1
         fi
         xattr -cr "$TARGET" || true
-        codesign --force --deep --sign - "$TARGET" || true
-        if [ -z "$CEDARNOTES_NO_TCC" ]; then
+        codesign --force --deep --sign - -r='designated => identifier "\(bundleId)"' "$TARGET" || true
+        if [ -z "$CEDARNOTES_NO_TCC" ] && [ "$STABLE_OLD" != "yes" ]; then
           for s in ScreenCapture Microphone SpeechRecognition Accessibility; do
             tccutil reset $s \(bundleId) || true
           done
