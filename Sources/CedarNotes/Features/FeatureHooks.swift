@@ -130,6 +130,7 @@ enum FeatureTests {
         out += VoiceTypingExtrasTests.run()
         out += ChatActions.tests().map { ("Chat: " + $0.0, $0.1) }
         out += AppMute.tests().map { ("Capture: " + $0.0, $0.1) }
+        out += ChatCalendar.tests().map { ("Chat: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }

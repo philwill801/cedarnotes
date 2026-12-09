@@ -64,6 +64,7 @@ struct ChatActionRow: View {
             Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
             Button("Draft email") { ChatActions.draftEmail(text) }
             Button("Post to Slack") { ChatActions.postToSlack(text) }
+            Button("Add follow-up to Calendar") { ChatCalendar.add(answer: text) }
         }
         .buttonStyle(.link)
         .font(.caption)
