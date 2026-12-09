@@ -62,6 +62,7 @@ enum LibraryStore {
         Database.shared.deleteMeeting(id: id)
         AudioVault.deleteAudio(for: Database.audioDirectory().appendingPathComponent("meeting-\(id).wav"))
         FeatureKV.delete(area, "member.\(id)")
+        ImageAttachments.removeAll(meetingId: id)
     }
     /// Permanently delete calls that have been in Trash longer than `days`.
     @discardableResult
