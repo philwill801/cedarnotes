@@ -13,10 +13,11 @@ import sys
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("usage: diarize.py AUDIO_FILE OUT_JSON", file=sys.stderr)
+    if len(sys.argv) not in (3, 4):
+        print("usage: diarize.py AUDIO_FILE OUT_JSON [VOICEPRINT_JSON]", file=sys.stderr)
         return 2
     audio_path, out_path = sys.argv[1], sys.argv[2]
+    voice_path = sys.argv[3] if len(sys.argv) == 4 else None
 
     try:
         import sherpa_onnx
@@ -75,7 +76,46 @@ def main() -> int:
     out = [{"start": round(float(s.start), 3), "end": round(float(s.end), 3), "speaker": int(s.speaker)} for s in segments]
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(out, fh)
+    if voice_path:
+        try:
+            write_voiceprints(sherpa_onnx, embedding, audio_path, out, voice_path)
+        except Exception as exc:  # noqa: BLE001 - voiceprints are optional, never fail the split
+            print(f"voiceprints skipped: {exc}", file=sys.stderr)
     return 0
+
+
+def write_voiceprints(sherpa_onnx, embedding_model, audio_path, windows, voice_path):
+    """One averaged voice embedding per speaker, from up to 30 s of their longest turns."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(audio_path, "rb") as w:
+        rate = w.getframerate()
+        samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    if rate != 16000:
+        n_out = int(round(len(samples) * 16000.0 / rate))
+        samples = np.interp(np.linspace(0, len(samples) - 1, n_out), np.arange(len(samples)), samples).astype(np.float32)
+    ext = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=embedding_model))
+    result = {}
+    for spk in sorted({w["speaker"] for w in windows}):
+        turns = sorted((w for w in windows if w["speaker"] == spk), key=lambda w: w["start"] - w["end"])
+        parts, total = [], 0.0
+        for t in turns:
+            if t["end"] - t["start"] < 1.0:
+                continue
+            parts.append(samples[int(t["start"] * 16000):int(t["end"] * 16000)])
+            total += t["end"] - t["start"]
+            if total >= 30:
+                break
+        if total < 3:
+            continue
+        stream = ext.create_stream()
+        stream.accept_waveform(sample_rate=16000, waveform=np.concatenate(parts))
+        stream.input_finished()
+        result[str(spk + 1)] = [float(x) for x in ext.compute(stream)]
+    with open(voice_path, "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
 
 
 def run(sd, audio_path):

@@ -51,7 +51,9 @@ final class SpeakerSplitter {
         guard let python = pythonURL() else { throw SplitError.helperMissing }
         let process = Process()
         process.executableURL = python
-        process.arguments = [helper.path, audioURL.path, outURL.path]
+        let voiceURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId)-voiceprints.json")
+        defer { try? FileManager.default.removeItem(at: voiceURL) }
+        process.arguments = [helper.path, audioURL.path, outURL.path, voiceURL.path]
         var env = ProcessInfo.processInfo.environment
         env["CEDARNOTES_MODEL_DIR"] = modelDir.path
         process.environment = env
@@ -85,7 +87,8 @@ final class SpeakerSplitter {
             Database.shared.updateSegmentLabel(id: segment.id, to: label)
             applied.insert(label)
         }
-        return applied.sorted()
+        VoiceMemory.afterSplit(meetingId: meetingId, voiceprintsURL: voiceURL)
+        return Set(Database.shared.segments(meetingId: meetingId).map { $0.channel }).intersection(applied).union(applied).sorted()
     }
 
     private static func bestWindow(for t: TimeInterval, in windows: [Window]) -> Window? {

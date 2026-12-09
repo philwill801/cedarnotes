@@ -622,6 +622,7 @@ final class AppState: ObservableObject {
         let trimmed = to.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != from else { return }
         Database.shared.relabelSegments(meetingId: meetingId, from: from, to: trimmed)
+        VoiceMemory.enroll(meetingId: meetingId, label: from, name: trimmed)
         reloadMeetings()
     }
 
