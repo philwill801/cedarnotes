@@ -72,6 +72,7 @@ jobs:
           WP=$!
           sleep 4; screencapture -x "$RUNNER_TEMP/window-long-a.png" || true
           sleep 3; screencapture -x "$RUNNER_TEMP/window-long-b.png" || true
+          sleep 4; screencapture -x "$RUNNER_TEMP/window-long-c.png" || true
           RC=0; wait $WP || RC=$?
           tail -30 "$RUNNER_TEMP/wtl.log" || true
           exit 0

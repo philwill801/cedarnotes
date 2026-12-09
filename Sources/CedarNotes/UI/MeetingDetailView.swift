@@ -19,6 +19,7 @@ struct MeetingDetailView: View {
                 ScrollView {
                     // The feature sections (notes, chat, folders...) scroll with the
                     // transcript, so a small window can always reach the top.
+                    headerExtras
                     FeatureDetailSections(meeting: meeting)
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(segments) { segment in
@@ -252,6 +253,16 @@ struct MeetingDetailView: View {
                 .frame(width: 24)
             }
 
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    /// Everything under the title row (notices, speakers, summary). It lives INSIDE
+    /// the scroll view: a long summary used to sit outside it, grow taller than the
+    /// window and push the whole window layout off screen with no way to scroll.
+    private var headerExtras: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if let note = state.speakerTagNotice[meeting.id] {
                 Text(note).font(.caption).foregroundStyle(.orange)
             }
@@ -346,7 +357,9 @@ struct MeetingDetailView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var summaryCard: some View {

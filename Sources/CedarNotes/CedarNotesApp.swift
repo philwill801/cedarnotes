@@ -146,10 +146,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                            startedAt: Date().addingTimeInterval(-4000), endedAt: Date().addingTimeInterval(-100))
             for i in 0..<700 {
                 let you = i % 3 != 2
-                Database.shared.addSegment(meetingId: id, t: TimeInterval(i * 4), channel: you ? "You" : "Others",
+                Database.shared.addSegment(meetingId: id, t: TimeInterval(i * 4), channel: you ? "You" : (i % 2 == 0 ? "Chris Moody" : "Mandy Dhaliwal"),
                     text: you ? "And ultimately what matters is building a sustainable business and how businesses are bought is based off of cash flow, right? Line \(i)." : "Yeah.")
             }
-            Database.shared.setSummary(meetingId: id, summary: "Summary\n- Cash flow matters\n- Long call regression fixture")
+            let longSummary = (0..<14).map { "- Decision \($0): we agreed to put a hard line in the sand on cash runway, revisit in three quarters, and keep the CEO transition plan on the table for the board." }.joined(separator: "\n")
+            Database.shared.setSummary(meetingId: id, summary: "Summary\n" + longSummary)
             AppState.shared.reloadMeetings()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { AppState.shared.selectedMeetingId = id }
         }
@@ -186,7 +187,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 check("Check for Updates… sits right after About", titles.first?.hasPrefix("About") == true && titles.dropFirst().first == "Check for Updates…")
                 print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
                 // Leave the window up a moment so a screenshot can be taken.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { exit(failures == 0 ? 0 : 1) }
+                if longCall {
+                    // Show the same call at a normal window size too.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { w.setContentSize(NSSize(width: 1000, height: 680)) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { exit(failures == 0 ? 0 : 1) }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { exit(failures == 0 ? 0 : 1) }
+                }
             }
         }
     }
