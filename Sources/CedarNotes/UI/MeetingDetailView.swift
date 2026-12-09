@@ -189,6 +189,17 @@ struct MeetingDetailView: View {
                     StatusPill(text: "Processing", color: CedarTheme.accent, pulsing: true)
                 }
 
+                if meeting.status == "done", currentRecordingId == nil {
+                    Button {
+                        state.startRecording(appName: meeting.appName, manual: true, resumeMeetingId: meeting.id)
+                    } label: {
+                        Label("Resume", systemImage: "record.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Keep recording into this same note")
+                }
+
                 Button {
                     copyTranscript()
                 } label: {

@@ -64,6 +64,8 @@ final class AppState: ObservableObject {
     private var silenceStreak = 0
     private var lastSpeechAt = Date()
     private var recordingStartedAt = Date()
+    private var currentAudioURL: URL?
+    private var resumedMeetings: Set<Int64> = []
     private var noCaptureWarned = false
     private var sleepObserver: NSObjectProtocol?
     private var permissionsChecked = false
@@ -290,7 +292,7 @@ final class AppState: ObservableObject {
     // MARK: - Recording control
 
     /// Start recording. `manual` means the user clicked start; auto-detect will not stop it.
-    func startRecording(appName: String, manual: Bool) {
+    func startRecording(appName: String, manual: Bool, resumeMeetingId: Int64? = nil) {
         guard case .idle = recording else { return }
         // Encryption preflight: refuse to record audio we cannot protect,
         // and say so loudly BEFORE a word is captured. loadOrCreate also
@@ -314,7 +316,19 @@ final class AppState: ObservableObject {
             // 15 minutes); otherwise a placeholder that gets a smart title after the call.
             let calEvent = CalendarMonitor.shared.actionableEvent(recordingTitle: nil)
             let title = calEvent?.title.isEmpty == false ? calEvent!.title : MeetingTitle.make(appName: appName)
-            let meetingId = Database.shared.createMeeting(appName: appName, title: title)
+            // Resume: keep recording into an existing note; transcript times continue from its start.
+            let resumed = resumeMeetingId.flatMap { id in Database.shared.meetings().first { $0.id == id } }
+            let meetingId: Int64
+            let transcriptOrigin: Date
+            if let r = resumed {
+                meetingId = r.id
+                transcriptOrigin = r.startedAt
+                Database.shared.reopenMeeting(id: r.id)
+                self.resumedMeetings.insert(r.id)
+            } else {
+                meetingId = Database.shared.createMeeting(appName: appName, title: title)
+                transcriptOrigin = Date()
+            }
             let startedAt = Date()
             lastSpeechAt = startedAt
             recordingStartedAt = startedAt
@@ -323,7 +337,10 @@ final class AppState: ObservableObject {
             if let event = CalendarMonitor.shared.actionableEvent(recordingTitle: nil), !event.attendees.isEmpty {
                 UserDefaults.standard.set(event.attendees, forKey: "cedarnotes.attendees.\(meetingId)")
             }
-            let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            let audioURL = resumed == nil
+                ? Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+                : Database.audioDirectory().appendingPathComponent("meeting-\(meetingId)-part\(Int(startedAt.timeIntervalSince1970)).wav")
+            self.currentAudioURL = audioURL
 
             let sys = SystemAudioCapture(converter: converter)
             let micCap = MicCapture(converter: converter)
@@ -390,8 +407,8 @@ final class AppState: ObservableObject {
                 return
             }
 
-            youT.start(meetingStart: startedAt)
-            othersT.start(meetingStart: startedAt)
+            youT.start(meetingStart: transcriptOrigin)
+            othersT.start(meetingStart: transcriptOrigin)
             // Capture: while paused, audio is not fed to transcription.
             sys.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { othersT.append(buffer) } }
             micCap.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { youT.append(buffer) } }
@@ -461,7 +478,7 @@ final class AppState: ObservableObject {
             Database.shared.endMeeting(id: meetingId)
             // Seal the recording before anything else touches it. On failure
             // the vault keeps the plaintext; warn loudly, never drop it.
-            let wavURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
+            let wavURL = self.currentAudioURL ?? Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
             if !AudioVault.encrypt(at: wavURL) {
                 NSLog("CedarNotes: WARNING recording \(wavURL.lastPathComponent) could not be encrypted; plaintext kept at \(wavURL.path)")
                 statusLine = "WARNING: this recording could not be encrypted. The UNENCRYPTED audio was kept at \(wavURL.path) so you don't lose it. Delete it there or quit and relaunch CedarNotes."
@@ -486,7 +503,7 @@ final class AppState: ObservableObject {
         // Speaker split (only if the one-time diarization setup was run). The
         // recording is encrypted at rest: the splitter gets a temp plaintext
         // copy that is removed right after.
-        if SpeakerSplitter.isReady() {
+        if SpeakerSplitter.isReady(), !resumedMeetings.contains(meetingId) {
             let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
             if let plainURL = AudioVault.plaintextURL(for: audioURL) {
                 defer { AudioVault.removeTemp(plainURL) }

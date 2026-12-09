@@ -236,6 +236,14 @@ final class Database {
         sqlite3_step(stmt)
     }
 
+    /// Put a finished call back to recording so more can be added to the same note.
+    func reopenMeeting(id: Int64) {
+        let stmt = prepare("UPDATE meetings SET ended_at = NULL, status = 'recording' WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, id)
+        sqlite3_step(stmt)
+    }
+
     func endMeeting(id: Int64) {
         let stmt = prepare("UPDATE meetings SET ended_at = ?, status = 'done' WHERE id = ?;")
         defer { sqlite3_finalize(stmt) }
