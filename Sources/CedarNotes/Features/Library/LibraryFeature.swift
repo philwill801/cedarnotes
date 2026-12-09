@@ -50,6 +50,7 @@ struct LibraryContextMenu: View {
         }
         Divider()
         Button("Move to Trash", role: .destructive) { state.delete(meetingId: meeting.id) }
+        Button("Delete…", role: .destructive) { CallEraser.confirmAndErase(meeting, state: state) }
     }
 }
 
@@ -134,7 +135,7 @@ struct LibraryRouteView: View {
                             }
                             Spacer()
                             Button("Restore") { LibraryStore.restore(id: m.id); state.reloadMeetings(); reload() }.controlSize(.small)
-                            Button("Delete forever", role: .destructive) { LibraryStore.purge(id: m.id); reload() }.controlSize(.small)
+                            Button("Delete forever", role: .destructive) { CallEraser.erase(id: m.id); reload() }.controlSize(.small)
                         }
                     }
                 }

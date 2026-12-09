@@ -154,6 +154,7 @@ enum FeatureTests {
         out += FollowUpPlus.tests().map { ("Prep: " + $0.0, $0.1) }
         out += VoiceMemory.tests().map { ("People: " + $0.0, $0.1) }
         out += Commitments.tests().map { ("Commitments: " + $0.0, $0.1) }
+        out += CallEraser.tests().map { ("Library: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }

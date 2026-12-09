@@ -59,10 +59,7 @@ enum LibraryStore {
     static func trash(id: Int64) { Database.shared.setDeleted(id: id, at: Date()) }
     static func restore(id: Int64) { Database.shared.setDeleted(id: id, at: nil) }
     static func purge(id: Int64) {
-        Database.shared.deleteMeeting(id: id)
-        AudioVault.deleteAudio(for: Database.audioDirectory().appendingPathComponent("meeting-\(id).wav"))
-        FeatureKV.delete(area, "member.\(id)")
-        ImageAttachments.removeAll(meetingId: id)
+        CallEraser.erase(id: id)
     }
     /// Permanently delete calls that have been in Trash longer than `days`.
     @discardableResult

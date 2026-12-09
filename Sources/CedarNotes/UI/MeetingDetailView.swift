@@ -226,6 +226,15 @@ struct MeetingDetailView: View {
                 .controlSize(.small)
                 .help("Copy the full transcript")
 
+                Button(role: .destructive) {
+                    CallEraser.confirmAndErase(meeting, state: state)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Delete this call forever: transcript, notes, summary and audio")
+
                 Menu {
                     Button("Summarize again") { state.summarize(meetingId: meeting.id) }
                     if SpeakerSplitter.isReady() {
@@ -233,6 +242,7 @@ struct MeetingDetailView: View {
                     }
                     Divider()
                     Button("Move to Trash", role: .destructive) { state.delete(meetingId: meeting.id) }
+                    Button("Delete forever…", role: .destructive) { CallEraser.confirmAndErase(meeting, state: state) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 17))

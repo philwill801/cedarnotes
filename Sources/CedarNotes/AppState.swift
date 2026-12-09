@@ -633,6 +633,14 @@ final class AppState: ObservableObject {
         reloadMeetings()
     }
 
+    /// Permanent delete of a call and everything stored for it.
+    func eraseCall(meetingId: Int64) {
+        if selectedMeetingId == meetingId { selectedMeetingId = nil }
+        CallEraser.erase(id: meetingId)
+        Commitments.scheduleNudges()
+        reloadMeetings()
+    }
+
     func deletePermanently(meetingId: Int64) {
         Database.shared.deleteMeeting(id: meetingId)
         let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
