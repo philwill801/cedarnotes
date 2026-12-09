@@ -39,18 +39,21 @@ final class FeatureNav: ObservableObject {
 
 struct FeatureSidebarLinks: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             PaletteHost()
-            NotesSidebarLink()
-            ChatSidebarLink()
-            LibrarySidebarLink()
-            PrepSidebarLink()
-            CaptureSidebarLink()
-            LanguageSidebarLink()
-            VoiceTypingSidebarLink()
-            PeopleSidebarLink()
-            ShareSidebarLink()
-            CommitmentsSidebarLink()
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6, alignment: .leading), GridItem(.flexible(), spacing: 6, alignment: .leading)],
+                      alignment: .leading, spacing: 2) {
+                NotesSidebarLink()
+                ChatSidebarLink()
+                LibrarySidebarLink()
+                PrepSidebarLink()
+                CaptureSidebarLink()
+                LanguageSidebarLink()
+                VoiceTypingSidebarLink()
+                PeopleSidebarLink()
+                ShareSidebarLink()
+                CommitmentsSidebarLink()
+            }
         }
     }
 }

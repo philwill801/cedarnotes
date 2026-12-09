@@ -117,7 +117,7 @@ struct ContentView: View {
 
             Divider()
 
-            CappedScroll(maxHeight: geo.size.height * 0.3) {
+            CappedScroll(maxHeight: geo.size.height * 0.2) {
             VStack(spacing: 0) {
             PermissionStrip()
                 .padding(.horizontal, 12)

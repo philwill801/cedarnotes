@@ -31,7 +31,7 @@ enum SidebarLayoutTests {
         let small = CappedScroll<EmptyView>.height(natural: 300, window: 480, share: 0.3)
         let roomy = CappedScroll<EmptyView>.height(natural: 100, window: 900, share: 0.3)
         // Worst case at the minimum window: header + search + two capped blocks must leave room for the list.
-        let chrome: CGFloat = 52 + 38 + CappedScroll<EmptyView>.height(natural: 400, window: 452, share: 0.3) + CappedScroll<EmptyView>.height(natural: 200, window: 452, share: 0.3) + 4
+        let chrome: CGFloat = 52 + 38 + CappedScroll<EmptyView>.height(natural: 125, window: 452, share: 0.3) + CappedScroll<EmptyView>.height(natural: 200, window: 452, share: 0.2) + 4
         return [
             ("Sidebar: a tall block is capped to its share of the window", abs(small - 144) < 0.01),
             ("Sidebar: a short block keeps its natural height", roomy == 100),
