@@ -87,6 +87,7 @@ struct FeatureDetailSections: View {
             LibraryDetailSection(meeting: meeting)
             PrepDetailSection(meeting: meeting)
             PreBriefSection(meeting: meeting)
+            FollowUpTodoSection(meeting: meeting)
             DealMemoSection(meeting: meeting)
             AudioDetailSection(meeting: meeting)
             ImageAttachmentsSection(meeting: meeting)
@@ -143,6 +144,7 @@ enum FeatureTests {
         out += MeetingDetector.detectorTests().map { ($0.0, $0.1) }
         out += SplitTests.run().map { ("Capture: " + $0.0, $0.1) }
         out += DealMemo.tests().map { ("Deals: " + $0.0, $0.1) }
+        out += FollowUpPlus.tests().map { ("Prep: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }

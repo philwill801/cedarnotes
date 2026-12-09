@@ -152,6 +152,7 @@ struct PrepRouteView: View {
                 Text("Your name").frame(width: 130, alignment: .leading)
                 TextField("Signs the draft", text: $myName).textFieldStyle(.roundedBorder)
                     .onChange(of: myName) { _, v in PrepSettings.myName = v }
+                FollowUpVoiceEditor()
             }
             HStack {
                 Text("Your email domains").frame(width: 130, alignment: .leading)
@@ -230,8 +231,9 @@ struct PrepDetailSection: View {
         guard let link = PrepStore.link(meetingId: meeting.id) else { return nil }
         let g = PrepLogic.outsideGuests(link.attendees, myDomains: PrepSettings.domainList)
         if g.isEmpty { return nil }
-        return PrepLogic.followUpDraft(meetingTitle: meeting.title, date: meeting.startedAt, guests: g,
-                                       allAttendees: link.attendees, summary: meeting.summary, myName: PrepSettings.myName)
+        let base = PrepLogic.followUpDraft(meetingTitle: meeting.title, date: meeting.startedAt, guests: g,
+                                           allAttendees: link.attendees, summary: meeting.summary, myName: PrepSettings.myName)
+        return FollowUpPlus.apply(FollowUpVoice.load(), to: base, myName: PrepSettings.myName)
     }
 
     var body: some View {
