@@ -17,6 +17,7 @@ struct CaptureRouteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Capture").font(.title2.bold())
+                AppMuteSection()
                 Toggle("Show floating indicator while recording", isOn: $controller.indicatorEnabled)
                 Toggle("Save snapshots of the call window (shared screens)", isOn: $controller.snapshotsEnabled)
                 Text("Snapshots are taken every 15 seconds, near-duplicates are skipped, and files are encrypted on this Mac. Takes effect on the next recording.")

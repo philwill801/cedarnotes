@@ -732,6 +732,7 @@ final class AppState: ObservableObject {
 
     private func applyDetection(_ detection: MeetingDetector.Detection) {
         guard autoDetect else { return }
+        if recording == .idle, detection.active, AppMute.isMuted(detection.appName) { return }
         switch recording {
         case .idle:
             if detection.active {
