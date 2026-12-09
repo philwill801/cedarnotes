@@ -35,6 +35,8 @@ enum NoteTemplates {
         t("performance-review", "Performance review", "ACHIEVEMENTS\nAREAS TO GROW\nGOALS FOR NEXT PERIOD\nSUPPORT NEEDED\nFOLLOW-UPS"),
         t("lecture", "Lecture or webinar", "MAIN IDEAS\nKEY TERMS\nEXAMPLES\nQUESTIONS RAISED\nTO STUDY NEXT"),
         t("support-call", "Customer support call", "CUSTOMER AND ISSUE\nWHAT WAS TRIED\nRESOLUTION\nFOLLOW-UPS (as \"- [owner] task\")"),
+        t("seller-call", "Deal: seller call", "TARGET (company and what it does)\nARR AND REVENUE (exact figures and period)\nGROWTH (percent and period)\nCHURN AND RETENTION (logo and revenue churn)\nEBITDA AND PROFIT (or SDE)\nASKING PRICE AND TERMS (as stated)\nRED FLAGS (concentration, key people, declining numbers, anything evasive)\nQUESTIONS FOR NEXT CALL\nNEXT STEPS (as \"- [owner] task\")"),
+        t("broker-call", "Deal: broker call", "TARGET (company and what it does)\nARR AND REVENUE (exact figures and period)\nGROWTH (percent and period)\nCHURN AND RETENTION (logo and revenue churn)\nEBITDA AND PROFIT (or SDE)\nASKING PRICE AND TERMS (as stated, including broker fee and process)\nRED FLAGS (concentration, key people, declining numbers, anything evasive)\nQUESTIONS FOR NEXT CALL\nNEXT STEPS (as \"- [owner] task\")"),
         t("negotiation", "Negotiation", "POSITIONS\nTERMS DISCUSSED\nAGREEMENTS\nOPEN POINTS\nNEXT STEPS (as \"- [owner] task\")"),
     ]
 }
