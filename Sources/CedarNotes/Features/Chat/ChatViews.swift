@@ -203,6 +203,7 @@ struct ChatConversationView: View {
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
+                                    if msg.engine != nil { ChatActionRow(text: msg.text) }
                                     if let engine = msg.engine {
                                         Text("answered on-device by \(engine)")
                                             .font(.caption2)

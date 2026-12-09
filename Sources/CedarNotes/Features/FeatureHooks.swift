@@ -128,6 +128,7 @@ enum FeatureTests {
         out += NotesTests.run().map { ("Notes: " + $0.0, $0.1) }
         out += AutoExport.tests().map { ("AutoExport: " + $0.0, $0.1) }
         out += VoiceTypingExtrasTests.run()
+        out += ChatActions.tests().map { ("Chat: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }
