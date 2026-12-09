@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { AppState.shared.selectedMeetingId = id }
         }
         showHostedWindow()
-        UpdateMenu.shared.install()
+        UpdateMenu.shared.keepInstalled()
         var failures = 0
         func check(_ name: String, _ ok: Bool, _ detail: String = "") {
             print(ok ? "PASS: \(name)" : "FAIL: \(name) \(detail)")
@@ -182,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let titles = NSApp.mainMenu?.items.first?.submenu?.items.map { $0.title } ?? []
                 print("INFO: app menu: \(titles)")
                 check("app menu has Check for Updates…", titles.contains("Check for Updates…"))
+                check("app menu has Reset Window Layout", titles.contains("Reset Window Layout"))
                 check("Check for Updates… sits right after About", titles.first?.hasPrefix("About") == true && titles.dropFirst().first == "Check for Updates…")
                 print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
                 // Leave the window up a moment so a screenshot can be taken.
@@ -207,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // launch so there is always something visible.
         NSApp.setActivationPolicy(.regular)
         showHostedWindow()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UpdateMenu.shared.install() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UpdateMenu.shared.keepInstalled() }
         // One time: redo People/Companies for existing calls with the stricter filter.
         if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }), !UserDefaults.standard.bool(forKey: "cedarnotes.entities.v2") {
             Task { @MainActor in

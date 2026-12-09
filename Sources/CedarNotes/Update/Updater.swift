@@ -338,13 +338,25 @@ struct UpdateStrip: View {
 @MainActor
 final class UpdateMenu: NSObject {
     static let shared = UpdateMenu()
+    private var keeper: Timer?
+
+    /// SwiftUI can rebuild the main menu after launch and drop added items, so
+    /// put them back whenever they are missing.
+    func keepInstalled() {
+        install()
+        guard keeper == nil else { return }
+        keeper = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            MainActor.assumeIsolated { UpdateMenu.shared.install() }
+        }
+    }
 
     func install() {
         guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return }
-        if appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.checkNow) }) { return }
-        let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkNow), keyEquivalent: "")
-        item.target = self
-        appMenu.insertItem(item, at: min(1, appMenu.items.count))
+        if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.checkNow) }) {
+            let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkNow), keyEquivalent: "")
+            item.target = self
+            appMenu.insertItem(item, at: min(1, appMenu.items.count))
+        }
         if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.resetLayout) }) {
             let reset = NSMenuItem(title: "Reset Window Layout", action: #selector(UpdateMenu.resetLayout), keyEquivalent: "")
             reset.target = self
