@@ -4,8 +4,6 @@ name: launch-verify
 # unzip -> Gatekeeper approval -> launch -> Dock icon + window visible, no crash.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 jobs:
   launch-verify:
