@@ -12,6 +12,7 @@ enum FeatureRoute: String, CaseIterable, Identifiable {
     case voiceTyping
     case people
     case share
+    case commitments
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -24,6 +25,7 @@ enum FeatureRoute: String, CaseIterable, Identifiable {
         case .voiceTyping: return "VoiceTyping"
         case .people: return "People"
         case .share: return "Share"
+        case .commitments: return "Commitments"
         }
     }
 }
@@ -48,6 +50,7 @@ struct FeatureSidebarLinks: View {
             VoiceTypingSidebarLink()
             PeopleSidebarLink()
             ShareSidebarLink()
+            CommitmentsSidebarLink()
         }
     }
 }
@@ -73,6 +76,7 @@ struct FeatureRoutePane: View {
             case .voiceTyping: VoiceTypingRouteView()
             case .people: PeopleRouteView()
             case .share: ShareRouteView()
+            case .commitments: CommitmentsRouteView()
             }
         }
     }
@@ -112,6 +116,7 @@ enum FeatureLifecycle {
         VoiceTypingFeature.start()
         PeopleFeature.start()
         ShareFeature.start()
+        Commitments.scheduleNudges()
     }
     static func meetingFinished(id: Int64) {
         NotesFeature.meetingFinished(id: id)
@@ -124,6 +129,8 @@ enum FeatureLifecycle {
         PeopleFeature.meetingFinished(id: id)
         ShareFeature.meetingFinished(id: id)
         AutoExport.meetingFinished(id: id)
+        Commitments.sync()
+        Commitments.scheduleNudges()
     }
 }
 
@@ -146,6 +153,7 @@ enum FeatureTests {
         out += DealMemo.tests().map { ("Deals: " + $0.0, $0.1) }
         out += FollowUpPlus.tests().map { ("Prep: " + $0.0, $0.1) }
         out += VoiceMemory.tests().map { ("People: " + $0.0, $0.1) }
+        out += Commitments.tests().map { ("Commitments: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }
