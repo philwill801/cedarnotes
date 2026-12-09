@@ -74,6 +74,8 @@ struct ShareRouteView: View {
                 if !message.isEmpty { Text(message).font(.callout).foregroundStyle(CedarTheme.accent) }
                 exportSection
                 Divider()
+                AutoExportSection()
+                Divider()
                 slackSection
                 Divider()
                 webhookSection

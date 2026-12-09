@@ -118,6 +118,7 @@ enum FeatureLifecycle {
         VoiceTypingFeature.meetingFinished(id: id)
         PeopleFeature.meetingFinished(id: id)
         ShareFeature.meetingFinished(id: id)
+        AutoExport.meetingFinished(id: id)
     }
 }
 
@@ -125,6 +126,7 @@ enum FeatureTests {
     @MainActor static func run() -> [(String, Bool)] {
         var out: [(String, Bool)] = []
         out += NotesTests.run().map { ("Notes: " + $0.0, $0.1) }
+        out += AutoExport.tests().map { ("AutoExport: " + $0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }
