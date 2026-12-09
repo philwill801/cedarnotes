@@ -139,6 +139,7 @@ enum FeatureTests {
         out += ResumeTests.run().map { ("Capture: " + $0.0, $0.1) }
         out += AudioParts.tests().map { ("Audio: " + $0.0, $0.1) }
         out += ImageAttachments.tests().map { ("Attachments: " + $0.0, $0.1) }
+        out += MeetingDetector.detectorTests().map { ($0.0, $0.1) }
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }

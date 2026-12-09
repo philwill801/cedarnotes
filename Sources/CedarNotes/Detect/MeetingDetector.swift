@@ -18,7 +18,28 @@ final class MeetingDetector {
         "com.tinyspeck.slackmacgap",
         "com.hnc.Discord",
         "com.apple.telephonutilities.faceTime",
+        // Ad-hoc call apps
+        "net.whatsapp.WhatsApp",
+        "org.whispersystems.signal-desktop",
+        "ru.keepcoder.Telegram",
+        "com.apple.iChat",
+        "com.logmein.GoToMeeting",
+        "com.bluejeans.BlueJeans",
+        "com.tuple.app",
+        "app.pop.Pop",
+        "com.loom.desktop",
+        "com.readdle.Spark",
+        "us.zoom.xos.Zoom",
+        "com.skype.skype",
+        "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan",
     ]
+
+    static func detectorTests() -> [(String, Bool)] {
+        [
+            ("Detect: common ad-hoc call apps are recognised", ["net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop", "com.skype.skype", "us.zoom.xos"].allSatisfy { conferencingBundleIDs.contains($0) }),
+            ("Detect: browsers are not treated as conferencing apps", conferencingBundleIDs.isDisjoint(with: browserBundleIDs)),
+        ]
+    }
 
     /// Browsers can host Meet/Teams/Zoom web calls.
     static let browserBundleIDs: Set<String> = [
