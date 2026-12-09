@@ -87,7 +87,7 @@ struct ShareCRMSection: View {
     }
     private func push(_ make: @escaping (ShareMeeting) -> URLRequest?) {
         guard let meeting = Database.shared.meetings().first(where: { $0.status == "done" }) else { status = "No finished call yet."; return }
-        let m = ShareSender.load(meeting)
+        let m = ShareStore.load(meeting)
         guard let req = make(m) else { status = "Missing token."; return }
         status = "Sending \"\(m.title)\"…"
         Task { let s = await ShareCRM.send(req); await MainActor.run { status = s } }
