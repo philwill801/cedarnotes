@@ -158,6 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 check("window can be made larger", abs(w.contentRect(forFrameRect: w.frame).width - targetW) < 2 && abs(w.contentRect(forFrameRect: w.frame).height - targetH) < 2, "\(w.frame)")
                 w.setContentSize(NSSize(width: 800, height: 520))
                 check("window can be made smaller", abs(w.contentRect(forFrameRect: w.frame).width - 800) < 2 && abs(w.contentRect(forFrameRect: w.frame).height - 520) < 2, "\(w.frame)")
+                // Leave it at the smallest allowed size with the update notice showing: the screenshot
+                // taken after this is the worst case for the sidebar layout.
+                w.setContentSize(NSSize(width: 720, height: 480))
                 let titles = NSApp.mainMenu?.items.first?.submenu?.items.map { $0.title } ?? []
                 print("INFO: app menu: \(titles)")
                 check("app menu has Check for Updates…", titles.contains("Check for Updates…"))
