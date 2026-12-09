@@ -52,6 +52,7 @@ struct VoiceTypingRouteView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.3)))
                 }
 
+                VoiceTypingExtrasSection()
                 HStack {
                     Image(systemName: VoiceTypingInserter.accessibilityTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundColor(VoiceTypingInserter.accessibilityTrusted ? .green : .orange)

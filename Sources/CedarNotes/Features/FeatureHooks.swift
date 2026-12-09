@@ -127,6 +127,7 @@ enum FeatureTests {
         var out: [(String, Bool)] = []
         out += NotesTests.run().map { ("Notes: " + $0.0, $0.1) }
         out += AutoExport.tests().map { ("AutoExport: " + $0.0, $0.1) }
+        out += VoiceTypingExtrasTests.run()
         out += PaletteTests.run().map { ("Palette: " + $0.0, $0.1) }
         out += ChatTests.run().map { ("Chat: " + $0.0, $0.1) }
         out += LibraryTests.run().map { ("Library: " + $0.0, $0.1) }

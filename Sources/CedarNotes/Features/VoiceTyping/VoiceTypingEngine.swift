@@ -97,8 +97,11 @@ final class VoiceTypingEngine: ObservableObject {
             hidePanel()
             let raw = parts.joined(separator: " ")
             let s = VoiceTypingSettings.shared
-            let text = VoiceTypingCleanup.clean(raw, style: s.style, dictionary: s.dictionary)
+            let appName = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+            let style = AppStyleRules.style(forApp: appName, rules: AppStyleRules.rules, fallback: s.style)
+            let text = VoiceTypingCleanup.clean(raw, style: style, dictionary: s.dictionary)
             guard !text.isEmpty else { return }
+            DictationHistory.record(text: text, app: appName)
             if VoiceTypingInserter.accessibilityTrusted {
                 VoiceTypingInserter.insertIntoFocusedApp(text)
             } else {
