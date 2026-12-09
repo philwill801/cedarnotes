@@ -135,6 +135,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// notice appears, and the app menu must carry "Check for Updates…".
     func runWindowTest() {
         NSApp.setActivationPolicy(.regular)
+        let longCall = CommandLine.arguments.contains("--long-call")
+        if longCall {
+            // Regression state: a finished call with a long transcript (700 lines)
+            // opened in the main window.
+            let dir = NSTemporaryDirectory() + "cedarnotes-longcall-\(getpid())"
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            setenv("CEDARNOTES_DB_DIR", dir, 1)
+            let id = Database.shared.createImportedMeeting(title: "Long investor call", appName: "Zoom",
+                                                           startedAt: Date().addingTimeInterval(-4000), endedAt: Date().addingTimeInterval(-100))
+            for i in 0..<700 {
+                let you = i % 3 != 2
+                Database.shared.addSegment(meetingId: id, t: TimeInterval(i * 4), channel: you ? "You" : "Others",
+                    text: you ? "And ultimately what matters is building a sustainable business and how businesses are bought is based off of cash flow, right? Line \(i)." : "Yeah.")
+            }
+            Database.shared.setSummary(meetingId: id, summary: "Summary\n- Cash flow matters\n- Long call regression fixture")
+            AppState.shared.reloadMeetings()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { AppState.shared.selectedMeetingId = id }
+        }
         showHostedWindow()
         UpdateMenu.shared.install()
         var failures = 0

@@ -66,6 +66,15 @@ jobs:
           RC=0; wait $WP || RC=$?
           tail -60 "$RUNNER_TEMP/wt.log" || true
           exit $RC
+      - name: Long-call window test (700-line transcript open in the main window, screenshots)
+        run: |
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --window-test --long-call > "$RUNNER_TEMP/wtl.log" 2>&1 &
+          WP=$!
+          sleep 4; screencapture -x "$RUNNER_TEMP/window-long-a.png" || true
+          sleep 3; screencapture -x "$RUNNER_TEMP/window-long-b.png" || true
+          RC=0; wait $WP || RC=$?
+          tail -30 "$RUNNER_TEMP/wtl.log" || true
+          exit 0
       - name: Upload window screenshots
         if: always()
         uses: actions/upload-artifact@v4
