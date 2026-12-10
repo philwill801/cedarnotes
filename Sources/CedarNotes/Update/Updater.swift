@@ -96,9 +96,8 @@ final class Updater: ObservableObject {
         return nil
     }
 
-    /// Shell script that waits for the app to quit, swaps the bundle, clears
-    /// quarantine, re-signs ad hoc, resets the permissions that no longer match
-    /// the new unsigned build, and reopens the app.
+    /// Preserve the release signature byte-for-byte. Never reset privacy grants
+    /// during an update. If validation or replacement fails, keep the old app.
     static func swapScript(pid: Int32, newApp: String, target: String, log: String) -> String {
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         return """
@@ -109,34 +108,41 @@ final class Updater: ObservableObject {
           kill -0 \(pid) 2>/dev/null || break
           sleep 0.3
         done
+        if kill -0 \(pid) 2>/dev/null; then echo "old app still running"; exit 1; fi
         NEW=\(q(newApp))
         TARGET=\(q(target))
-        BACKUP="${TARGET}.old-update"
-        # Old builds were signed by code hash, so their permission entries stop
-        # matching after any update. Builds signed with the fixed requirement keep them.
-        STABLE_OLD=no
-        if codesign -d -r- "$TARGET" 2>&1 | grep -q 'designated => identifier "\(bundleId)"'; then STABLE_OLD=yes; fi
-        rm -rf "$BACKUP"
-        if [ -e "$TARGET" ]; then mv "$TARGET" "$BACKUP" || { echo "cannot move old app"; exit 1; }; fi
-        if ! cp -R "$NEW" "$TARGET"; then
-          echo "copy failed, restoring"
-          rm -rf "$TARGET"
-          [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET"
-          [ -z "$CEDARNOTES_NO_OPEN" ] && open "$TARGET"
+        if [ ! -d "$TARGET" ]; then echo "old app missing"; exit 1; fi
+        WORK=$(/usr/bin/mktemp -d "${TARGET}.update.XXXXXXXX") || exit 1
+        STAGED="$WORK/staged.app"
+        BACKUP="$WORK/old.app"
+        reopen() { if [ -z "$CEDARNOTES_NO_OPEN" ]; then /usr/bin/open "$TARGET"; fi; }
+        if ! /usr/bin/ditto "$NEW" "$STAGED" ||
+           ! /usr/bin/codesign --verify --deep --strict "$STAGED" ||
+           ! /usr/bin/codesign -d -r- "$STAGED" 2>&1 | /usr/bin/grep -Fxq 'designated => identifier "\(bundleId)"'; then
+          echo "staged app is not a valid release with the expected signing requirement"
+          /bin/rm -rf "$WORK"
+          reopen
           exit 1
         fi
-        xattr -cr "$TARGET" || true
-        codesign --force --deep --sign - -r='designated => identifier "\(bundleId)"' "$TARGET" || true
-        if [ -z "$CEDARNOTES_NO_TCC" ] && [ "$STABLE_OLD" != "yes" ]; then
-          for s in ScreenCapture Microphone SpeechRecognition Accessibility; do
-            tccutil reset $s \(bundleId) || true
-          done
+        if ! /bin/mv "$TARGET" "$BACKUP"; then
+          /bin/rm -rf "$WORK"
+          reopen
+          exit 1
         fi
-        rm -rf "$BACKUP"
-        echo "swapped ok"
-        [ -z "$CEDARNOTES_NO_OPEN" ] && open "$TARGET"
+        if ! /bin/mv "$STAGED" "$TARGET"; then
+          if /bin/mv "$BACKUP" "$TARGET"; then
+            /bin/rm -rf "$WORK"
+            reopen
+          else
+            echo "restoration failed; old app kept at $BACKUP"
+          fi
+          exit 1
+        fi
+        /bin/rm -rf "$WORK"
+        echo "swapped ok; signature preserved; no privacy grants reset"
+        reopen
         exit 0
-        """.replacingOccurrences(of: "\\(bundleId)", with: Updater.bundleId)
+        """
     }
 
     /// CI window test: shows the "update available" state without the network.
@@ -195,6 +201,7 @@ final class Updater: ObservableObject {
 
     func installLatest() async {
         guard case .available = phase, let rel = latest else { return }
+        guard AppState.shared.recording == .idle else { return }
         phase = .downloading
         do {
             let work = FileManager.default.temporaryDirectory
@@ -229,7 +236,10 @@ final class Updater: ObservableObject {
             guard Self.isNewer(newVersion, than: Self.currentVersion) else {
                 throw UpdateError.msg("The download is not newer than this version.")
             }
-            _ = try Self.run("/usr/bin/xattr", ["-cr", newApp.path])
+            guard try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path]) == 0 else {
+                throw UpdateError.msg("The download failed its signature check.")
+            }
+            _ = try Self.run("/usr/bin/xattr", ["-d", "com.apple.quarantine", newApp.path])
 
             let target = Bundle.main.bundleURL
             let parent = target.deletingLastPathComponent().path
@@ -248,13 +258,16 @@ final class Updater: ObservableObject {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
+            guard AppState.shared.recording == .idle else {
+                phase = .available(version: rel.version)
+                return
+            }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/bash")
             p.arguments = [scriptURL.path]
             p.standardInput = FileHandle.nullDevice
             try p.run()
-            // Give the script a moment to start, then quit so it can swap us out.
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            // The helper waits until this process has exited before swapping.
             NSApp.terminate(nil)
         } catch {
             phase = .failed(Self.describe(error))
@@ -295,6 +308,7 @@ final class Updater: ObservableObject {
 /// Small, reusable version + update strip (menu bar popover and main window).
 struct UpdateStrip: View {
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var state = AppState.shared
     var compact = false
 
     var body: some View {
@@ -310,6 +324,7 @@ struct UpdateStrip: View {
                     Button("Update now") { Task { await updater.installLatest() } }
                         .controlSize(.small)
                         .buttonStyle(.borderedProminent)
+                        .disabled(state.recording != .idle)
                 case .downloading, .installing, .checking:
                     ProgressView().controlSize(.small)
                 default:
@@ -318,7 +333,7 @@ struct UpdateStrip: View {
                 }
             }
             if updater.updateAvailable {
-                Text("CedarNotes will quit, swap in the new version and reopen. Because the app is unsigned, macOS will ask you to allow Screen Recording, Microphone, Speech and Accessibility again.")
+                Text("CedarNotes will reopen after installing the update. The updater does not reset your macOS permissions.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -387,11 +402,13 @@ final class UpdateMenu: NSObject {
             switch u.phase {
             case .available(let v):
                 alert.messageText = "CedarNotes \(v) is available"
-                alert.informativeText = "You have \(Updater.currentVersion). CedarNotes will quit, swap in the new version and reopen. Because the app is unsigned, macOS will ask you to allow Screen Recording, Microphone, Speech and Accessibility again."
-                alert.addButton(withTitle: "Update now")
-                alert.addButton(withTitle: "Later")
+                alert.informativeText = "You have \(Updater.currentVersion). CedarNotes will reopen after installing the update. The updater does not reset your macOS permissions."
+                let recording = AppState.shared.recording != .idle
+                if recording { alert.informativeText += " Finish recording before updating." }
+                alert.addButton(withTitle: recording ? "OK" : "Update now")
+                if !recording { alert.addButton(withTitle: "Later") }
                 NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertFirstButtonReturn { await u.installLatest() }
+                if alert.runModal() == .alertFirstButtonReturn && !recording { await u.installLatest() }
             case .failed(let m):
                 alert.messageText = "Could not check for updates"
                 alert.informativeText = m

@@ -2,6 +2,7 @@ name: macOS runtime verification
 
 on:
   push:
+    branches-ignore: [ci/permissions-repair]
   workflow_dispatch:
 
 jobs:

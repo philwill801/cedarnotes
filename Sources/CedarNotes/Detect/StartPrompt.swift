@@ -74,14 +74,9 @@ struct StartPromptView: View {
                 }
                 Spacer(minLength: 0)
             }
-            if !perms.problems.isEmpty {
-                Button {
-                    NSApp.activate(ignoringOtherApps: true)
-                    perms.fixAll()
-                } label: {
-                    Label("\(perms.problems.count) permission\(perms.problems.count == 1 ? "" : "s") not working. Fix now", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
-                }.buttonStyle(.plain)
+            if perms.needsGrant.contains(where: { $0.id != "access" }) ||
+                perms.unavailable.contains(where: { $0.id != "access" }) {
+                PermissionStrip()
             }
             HStack(spacing: 8) {
                 Button(action: start) {

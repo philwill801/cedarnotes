@@ -1138,42 +1138,72 @@ extension SelfTest {
         """.data(using: .utf8)!
         check("ignores drafts", Updater.parseRelease(draft) == nil)
 
-        // Swap script on fake bundles.
+        // Use real signing and a disposable bundle, never a real user's grants.
         let fm = FileManager.default
         let dir = NSTemporaryDirectory() + "cedarnotes-upd-\(UUID().uuidString)"
-        func fake(_ path: String, _ marker: String) {
-            try? fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
-            try? marker.write(toFile: path + "/Contents/marker.txt", atomically: true, encoding: .utf8)
-        }
         let target = dir + "/Applications/CedarNotes.app"
         let newApp = dir + "/staged/CedarNotes.app"
-        fake(target, "old"); fake(newApp, "new")
+        func fixture(_ path: String, _ marker: String, stable: Bool = true) -> Bool {
+            do {
+                try fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
+                try fm.copyItem(atPath: "/bin/echo", toPath: path + "/Contents/MacOS/CedarNotes")
+                let plist: [String: String] = ["CFBundleIdentifier": Updater.bundleId,
+                    "CFBundleExecutable": "CedarNotes", "CFBundlePackageType": "APPL"]
+                try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                    .write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
+                try marker.write(toFile: path + "/Contents/marker.txt", atomically: true, encoding: .utf8)
+                let requirement = "designated => identifier \"com.cedarnotes.app\""
+                let args = ["--force", "--sign", "-"] + (stable ? ["-r", requirement] : []) + [path]
+                return try Updater.run("/usr/bin/codesign", args) == 0
+            } catch { return false }
+        }
+        func runSwap(_ pid: Int32, checkingOld: Bool = false) -> Int32 {
+            let logPath = dir + "/update.log"
+            let script = Updater.swapScript(pid: pid, newApp: newApp, target: target, log: logPath)
+            let scriptPath = dir + "/swap.sh"
+            do {
+                try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+                let sh = Process()
+                sh.executableURL = URL(fileURLWithPath: "/bin/bash")
+                sh.arguments = [scriptPath]
+                sh.environment = ["CEDARNOTES_NO_OPEN": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+                try sh.run()
+                if checkingOld {
+                    sleep(1)
+                    let midway = try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)
+                    check("swap waits for the app to quit", midway == "old")
+                }
+                sh.waitUntilExit()
+                if sh.terminationStatus != 0 {
+                    print((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")
+                }
+                return sh.terminationStatus
+            } catch { return -1 }
+        }
+        check("fixtures signed", fixture(target, "old") && fixture(newApp, "new"))
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["2"]
         try? sleeper.run()
-        let logPath = dir + "/update.log"
-        let script = Updater.swapScript(pid: sleeper.processIdentifier, newApp: newApp, target: target, log: logPath)
-        let scriptPath = dir + "/swap.sh"
-        try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
-        let sh = Process()
-        sh.executableURL = URL(fileURLWithPath: "/bin/bash")
-        sh.arguments = [scriptPath]
-        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        let started = Date()
-        try? sh.run()
-        sleep(1)
-        let midway = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
-        check("swap waits for the app to quit", midway == "old", "marker=\(midway)")
-        sh.waitUntilExit()
-        let after = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
-        check("swap replaced the app", after == "new" && sh.terminationStatus == 0,
-              "marker=\(after) rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
-        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
-        check("swap took the expected time", Date().timeIntervalSince(started) >= 1.5)
-        try? fm.removeItem(atPath: dir)
+        let verified = runSwap(sleeper.processIdentifier, checkingOld: true)
+        let after = try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)
+        check("swap replaced the app", after == "new" && verified == 0)
+        let signature = "/Contents/_CodeSignature/CodeResources"
+        let stagedSignature = try? Data(contentsOf: URL(fileURLWithPath: newApp + signature))
+        check("swap preserves packaged signature", stagedSignature != nil &&
+              stagedSignature == (try? Data(contentsOf: URL(fileURLWithPath: target + signature))))
+        let installedBinary = try? Data(contentsOf: URL(fileURLWithPath: target + "/Contents/MacOS/CedarNotes"))
+        check("swap preserves signed executable bytes", installedBinary != nil &&
+              installedBinary == (try? Data(contentsOf: URL(fileURLWithPath: newApp + "/Contents/MacOS/CedarNotes"))))
+        check("old copy cleaned up", (try? fm.contentsOfDirectory(atPath: dir + "/Applications")) == ["CedarNotes.app"])
+        try? fm.removeItem(atPath: newApp)
+        check("legacy fixture signed", fixture(newApp, "legacy", stable: false))
+        check("swap refuses nonmatching signature and leaves installed app alone",
+              runSwap(sleeper.processIdentifier) != 0 &&
+              (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) == "new")
 
-        check("current version readable", Updater.currentVersion != "unknown" || true)
+        try? fm.removeItem(atPath: dir)
+        check("current version readable", Updater.currentVersion != "unknown")
 
         check("call detected: asks first by default", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: false) == .showPrompt)
         check("call detected: no second prompt while one is open", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: true) == .wait)
@@ -1181,8 +1211,14 @@ extension SelfTest {
         check("call detected: old auto-start when asking is off", decideOnDetectedCall(askFirst: false, declinedThisCall: false, promptShowing: false) == .autoStart)
 
         let swap = Updater.swapScript(pid: 1, newApp: "/tmp/a", target: "/tmp/b", log: "/tmp/l")
-        check("update re-signs with fixed requirement", swap.contains("-r='designated => identifier \"com.cedarnotes.app\"'"))
-        check("update only resets permissions for old hash-signed builds", swap.contains("STABLE_OLD") && swap.contains("!= \"yes\""))
+        check("swap never re-signs or resets privacy grants", !swap.contains("tccutil") && !swap.contains("--sign"))
+        check("unrecognized grant is not shown as authorized",
+              PermissionCheck.screenStatus(granted: false, shareableDisplay: true) == .unrecognized)
+        check("enabled grant without a display is a readiness issue, never a reset target",
+              PermissionCheck.screenStatus(granted: true, shareableDisplay: false) == .unavailable &&
+              !PermissionItem.Status.unavailable.canResetGrant && !PermissionItem.Status.unavailable.needsGrant)
+        check("grant and shareable display are both required for screen readiness",
+              PermissionCheck.screenStatus(granted: true, shareableDisplay: true) == .working)
         let permBox = Box<[PermissionItem]>()
         let permSem = DispatchSemaphore(value: 0)
         Task.detached { permBox.value = await PermissionCheck.run(); permSem.signal() }
@@ -1237,6 +1273,30 @@ extension SelfTest {
     }
 }
 
+extension SelfTest {
+    /// Check the existing library and preferences after replacing the app bundle.
+    /// The workflow seeds a temporary library with the published build.
+    static func runMigrationDataCheck() -> Never {
+        guard ProcessInfo.processInfo.environment["CEDARNOTES_DB_DIR"] != nil else {
+            print("FAIL: migration check requires an isolated fixture library")
+            exit(1)
+        }
+        let meetings = Database.shared.meetings()
+        let segmentCount = meetings.reduce(0) { $0 + Database.shared.segments(meetingId: $1.id).count }
+        let expectedAudio = Data("synthetic recording marker".utf8)
+        let audio = try? Data(contentsOf: Database.audioDirectory().appendingPathComponent("migration-fixture.wav"))
+        let prefs = UserDefaults(suiteName: "com.cedarnotes.app")
+        let checks = [
+            ("existing encrypted library and transcripts are readable", meetings.count == 4 && segmentCount > 0),
+            ("recording file remains byte-for-byte intact", audio == expectedAudio),
+            ("recording preferences retained", prefs?.object(forKey: "askBeforeRecording") as? Bool == false &&
+                prefs?.object(forKey: "autoDetect") as? Bool == false),
+        ]
+        for (name, pass) in checks { print("\(pass ? "PASS" : "FAIL"): \(name)") }
+        exit(checks.allSatisfy { $0.1 } ? 0 : 1)
+    }
+}
+
 // MARK: - --updater-install-test ZIP TARGET.app
 // Runs the same steps the in-app "Update now" runs after the download, on a real
 // release zip and a real older app: unpack with ditto, find the app, check bundle id
@@ -1281,14 +1341,22 @@ extension SelfTest {
         let sh = Process()
         sh.executableURL = URL(fileURLWithPath: "/bin/bash")
         sh.arguments = [scriptPath]
-        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
+        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
         try? sh.run()
         sh.waitUntilExit()
         let after = NSDictionary(contentsOf: URL(fileURLWithPath: target).appendingPathComponent("Contents/Info.plist"))
         check("installed app is now the new version", after?["CFBundleShortVersionString"] as? String == newV && sh.terminationStatus == 0,
               "rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
         check("installed binary is executable", fm.isExecutableFile(atPath: target + "/Contents/MacOS/CedarNotes"))
-        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
+        let installedURL = URL(fileURLWithPath: target)
+        let bits = "Contents/MacOS/CedarNotes"
+        let packed = try? Data(contentsOf: newApp.appendingPathComponent(bits))
+        check("verified release signature is intact after install",
+              (try? Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", target])) == 0 &&
+              packed != nil && packed == (try? Data(contentsOf: installedURL.appendingPathComponent(bits))))
+        let tempPrefix = installedURL.lastPathComponent + ".update."
+        let leftovers = try? fm.contentsOfDirectory(atPath: installedURL.deletingLastPathComponent().path)
+        check("old copy cleaned up", leftovers?.contains(where: { $0.hasPrefix(tempPrefix) }) == false)
         print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
         exit(failures == 0 ? 0 : 1)
     }

@@ -2,7 +2,7 @@ name: macOS 15 + Xcode 26 build (fallback when macos-26 runners are unavailable)
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/permissions-repair]
   workflow_dispatch:
 
 jobs:
@@ -87,8 +87,17 @@ jobs:
       - name: Thin to arm64 AFTER tests (tests ran on the x86_64 slice of the same build)
         run: bash Scripts/make-release-app.sh
 
+      - name: Assemble exact arm64 release-format archive
+        run: ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/cedarnotes-candidate.zip"
+
       - name: Upload CedarNotes.app
         uses: actions/upload-artifact@v4
         with:
           name: CedarNotes-app-xcode26-macos15
           path: CedarNotes.app
+
+      - name: Upload unpublished release-format archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: CedarNotes-candidate-zip
+          path: ${{ runner.temp }}/cedarnotes-candidate.zip
