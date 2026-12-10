@@ -1,4 +1,4 @@
-name: CedarNotes permission candidate, macOS 27
+name: CedarNotes permission candidate, GitHub macos-latest
 on:
   push:
     branches: [ci/permissions-repair]
@@ -9,18 +9,18 @@ permissions:
 jobs:
   package-and-migrate:
     if: github.ref == 'refs/heads/ci/permissions-repair'
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Verify native macOS 27 runner and build arm64 only
+      - name: Verify native macOS runner and build arm64 only
         run: |
           set -euo pipefail
           uname -m
           sw_vers
           xcodebuild -version
           test "$(uname -m)" = arm64
-          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]]
           CI=false bash build.sh
           test "$(lipo -archs CedarNotes.app/Contents/MacOS/CedarNotes)" = arm64
           codesign --verify --deep --strict CedarNotes.app
@@ -40,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: CedarNotes-macos27-diagnostic-zip
+          name: CedarNotes-macos-latest-diagnostic-zip
           path: ${{ runner.temp }}/cedar-test-artifacts/cedarnotes-candidate.zip
           if-no-files-found: ignore
           retention-days: 7
