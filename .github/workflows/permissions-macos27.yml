@@ -1,0 +1,46 @@
+name: CedarNotes permission candidate, macOS 27
+on:
+  push:
+    branches: [ci/permissions-repair]
+    paths: ['.github/workflows/permissions-macos27.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package-and-migrate:
+    if: github.ref == 'refs/heads/ci/permissions-repair'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native macOS 27 runner and build arm64 only
+        run: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          xcodebuild -version
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          CI=false bash build.sh
+          test "$(lipo -archs CedarNotes.app/Contents/MacOS/CedarNotes)" = arm64
+          codesign --verify --deep --strict CedarNotes.app
+          mkdir -p "$RUNNER_TEMP/cedar-test-artifacts"
+          ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/cedar-test-artifacts/cedarnotes-candidate.zip"
+          shasum -a 256 "$RUNNER_TEMP/cedar-test-artifacts/cedarnotes-candidate.zip"
+      - name: Verify native arm64 app with feature and importer tests
+        run: |
+          set -euo pipefail
+          bash tests/run-tests.sh
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --features-test
+      - name: Model manual same-path migration and test corrected version swap
+        run: |
+          set -euo pipefail
+          bash tests/permission-migration.sh
+      - name: Upload diagnostic package, no release
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CedarNotes-macos27-diagnostic-zip
+          path: ${{ runner.temp }}/cedar-test-artifacts/cedarnotes-candidate.zip
+          if-no-files-found: ignore
+          retention-days: 7

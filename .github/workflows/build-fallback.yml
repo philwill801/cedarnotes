@@ -2,7 +2,7 @@ name: macOS 15 + Xcode 26 build (fallback when macos-26 runners are unavailable)
 
 on:
   push:
-    branches: [main, ci/permissions-repair]
+    branches: [main]
   workflow_dispatch:
 
 jobs:

@@ -2,7 +2,7 @@ name: macOS build and test
 
 on:
   push:
-    branches: [main, ci/permissions-repair]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
