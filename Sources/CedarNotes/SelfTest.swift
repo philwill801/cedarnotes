@@ -1143,19 +1143,37 @@ extension SelfTest {
         let dir = NSTemporaryDirectory() + "cedarnotes-upd-\(UUID().uuidString)"
         let target = dir + "/Applications/CedarNotes.app"
         let newApp = dir + "/staged/CedarNotes.app"
+        func fixtureCommand(_ executable: String, _ arguments: [String]) throws -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = arguments
+            // Keep compiler/signing errors visible in the CI log.
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }
         func fixture(_ path: String, _ marker: String, stable: Bool = true) -> Bool {
             do {
                 try fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
-                try fm.copyItem(atPath: "/bin/echo", toPath: path + "/Contents/MacOS/CedarNotes")
+                try fm.createDirectory(atPath: path + "/Contents/Resources", withIntermediateDirectories: true)
+                let source = dir + "/fixture.c"
+                try "int main(void) { return 0; }".write(toFile: source, atomically: true, encoding: .utf8)
+                guard try fixtureCommand("/usr/bin/clang", [source, "-o", path + "/Contents/MacOS/CedarNotes"]) else {
+                    return false
+                }
                 let plist: [String: String] = ["CFBundleIdentifier": Updater.bundleId,
                     "CFBundleExecutable": "CedarNotes", "CFBundlePackageType": "APPL"]
                 try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
                     .write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
-                try marker.write(toFile: path + "/Contents/marker.txt", atomically: true, encoding: .utf8)
-                let requirement = "designated => identifier \"com.cedarnotes.app\""
-                let args = ["--force", "--sign", "-"] + (stable ? ["-r", requirement] : []) + [path]
-                return try Updater.run("/usr/bin/codesign", args) == 0
-            } catch { return false }
+                try marker.write(toFile: path + "/Contents/Resources/marker.txt", atomically: true, encoding: .utf8)
+                let requirement = "designated => identifier \"\(Updater.bundleId)\""
+                let args = ["--force", "--sign", "-"] + (stable ? ["-r=" + requirement] : []) + [path]
+                return try fixtureCommand("/usr/bin/codesign", args) &&
+                    fixtureCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", path])
+            } catch {
+                print("Unable to build signing fixture: \(error)")
+                return false
+            }
         }
         func runSwap(_ pid: Int32, checkingOld: Bool = false) -> Int32 {
             let logPath = dir + "/update.log"
@@ -1170,7 +1188,7 @@ extension SelfTest {
                 try sh.run()
                 if checkingOld {
                     sleep(1)
-                    let midway = try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)
+                    let midway = try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)
                     check("swap waits for the app to quit", midway == "old")
                 }
                 sh.waitUntilExit()
@@ -1180,13 +1198,15 @@ extension SelfTest {
                 return sh.terminationStatus
             } catch { return -1 }
         }
-        check("fixtures signed", fixture(target, "old") && fixture(newApp, "new"))
+        let signedOld = fixture(target, "old")
+        let signedNew = fixture(newApp, "new")
+        check("fixtures signed", signedOld && signedNew)
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["2"]
         try? sleeper.run()
         let verified = runSwap(sleeper.processIdentifier, checkingOld: true)
-        let after = try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)
+        let after = try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)
         check("swap replaced the app", after == "new" && verified == 0)
         let signature = "/Contents/_CodeSignature/CodeResources"
         let stagedSignature = try? Data(contentsOf: URL(fileURLWithPath: newApp + signature))
@@ -1197,10 +1217,10 @@ extension SelfTest {
               installedBinary == (try? Data(contentsOf: URL(fileURLWithPath: newApp + "/Contents/MacOS/CedarNotes"))))
         check("old copy cleaned up", (try? fm.contentsOfDirectory(atPath: dir + "/Applications")) == ["CedarNotes.app"])
         try? fm.removeItem(atPath: newApp)
-        check("legacy fixture signed", fixture(newApp, "legacy", stable: false))
+        check("fixture with different designated requirement signed", fixture(newApp, "other", stable: false))
         check("swap refuses nonmatching signature and leaves installed app alone",
               runSwap(sleeper.processIdentifier) != 0 &&
-              (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) == "new")
+              (try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)) == "new")
 
         try? fm.removeItem(atPath: dir)
         check("current version readable", Updater.currentVersion != "unknown")

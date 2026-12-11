@@ -18,13 +18,14 @@ jobs:
           xcodebuild -version
           test "$(uname -m)" = x86_64
       - uses: actions/checkout@v4
-      - name: Compile and test Intel slice; cross-build arm64
+      - name: Build universal candidate; test Intel slice
         run: |
           set -euo pipefail
           bash build.sh
           bash tests/run-tests.sh
           ./CedarNotes.app/Contents/MacOS/CedarNotes --features-test
-          ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
+      - name: Verify signed app swap on Intel
+        run: ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
       - name: Package diagnostic arm64 archive, without executing it
         run: |
           set -euo pipefail
