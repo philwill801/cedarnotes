@@ -1,0 +1,40 @@
+name: CedarNotes candidate on standard macOS 26 Intel
+on:
+  push:
+    branches: [ci/permissions-repair]
+    paths: ['.github/workflows/permissions-intel26.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - name: Verify runner assignment
+        run: |
+          set -euo pipefail
+          uname -sm
+          sw_vers
+          xcodebuild -version
+          test "$(uname -m)" = x86_64
+      - uses: actions/checkout@v4
+      - name: Compile and test Intel slice; cross-build arm64
+        run: |
+          set -euo pipefail
+          bash build.sh
+          bash tests/run-tests.sh
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --features-test
+          ./CedarNotes.app/Contents/MacOS/CedarNotes --updater-test
+      - name: Package diagnostic arm64 archive, without executing it
+        run: |
+          set -euo pipefail
+          bash Scripts/make-release-app.sh
+          test "$(lipo -archs CedarNotes.app/Contents/MacOS/CedarNotes)" = arm64
+          mkdir -p "$RUNNER_TEMP/cedar-diagnostic"
+          ditto -c -k --keepParent CedarNotes.app "$RUNNER_TEMP/cedar-diagnostic/cedarnotes-candidate.zip"
+          shasum -a 256 "$RUNNER_TEMP/cedar-diagnostic/cedarnotes-candidate.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CedarNotes-intel26-cross-built-diagnostic
+          path: ${{ runner.temp }}/cedar-diagnostic/cedarnotes-candidate.zip
+          retention-days: 3
