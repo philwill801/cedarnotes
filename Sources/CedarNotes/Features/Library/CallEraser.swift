@@ -20,6 +20,11 @@ enum CallEraser {
             for n in names where isAudioFile(n, id: id) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(n)) }
         }
         for p in kvPrefixes { Database.shared.exec("DELETE FROM feature_kv WHERE k = '\(p).\(id)';") }
+        for (key, value) in FeatureKV.list("decisions", prefix: "folder.") {
+            if let rows = try? JSONDecoder().decode([ProjectDecision].self, from: Data(value.utf8)), rows.contains(where: { $0.meetingID == id }) {
+                FeatureKV.setJSON("decisions", key, rows.filter { $0.meetingID != id })
+            }
+        }
         ImageAttachments.removeAll(meetingId: id)
         let keep = Commitments.all().filter { $0.meetingId != id }
         if keep.count != Commitments.all().count { Commitments.save(keep) }

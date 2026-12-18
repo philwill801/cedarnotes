@@ -24,8 +24,8 @@ struct MenuBarView: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, 10)
                 .help("Open the live transcript")
-            } else if !state.statusLine.isEmpty {
-                Text(state.statusLine)
+            } else if let message = state.startupLibraryPhase.notice ?? (state.statusLine.isEmpty ? nil : state.statusLine) {
+                Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 10)
@@ -119,7 +119,8 @@ struct MenuBarView: View {
             Spacer()
             switch state.recording {
             case .idle:
-                StatusPill(text: "Ready", color: CedarTheme.accent)
+                StatusPill(text: state.startupLibraryPhase.pill,
+                           color: state.startupLibraryReady ? CedarTheme.accent : .orange)
             case .starting:
                 StatusPill(text: "Starting", color: .orange, pulsing: true)
             case .recording(let meetingId, _, _):
@@ -156,7 +157,7 @@ struct MenuBarView: View {
         .buttonStyle(.borderedProminent)
         .tint(buttonColor)
         .controlSize(.large)
-        .disabled(state.recording == .starting)
+        .disabled(!state.startupLibraryReady || state.recording == .starting)
     }
 
     private var buttonSymbol: String {

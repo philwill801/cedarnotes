@@ -78,7 +78,7 @@ enum CaptureTests {
         out.append(("consent has templates with text", CaptureConsent.templates.count >= 3 && CaptureConsent.templates.allSatisfy { !$0.text.isEmpty }))
         out.append(("consent ids unique", Set(CaptureConsent.templates.map { $0.id }).count == CaptureConsent.templates.count))
         out.append(("consent unknown id falls back", CaptureConsent.template(id: "nope").id == CaptureConsent.templates[0].id))
-        out.append(("consent render adds name", CaptureConsent.render(CaptureConsent.templates[0], yourName: "Phil").hasSuffix("- Phil")))
+        out.append(("consent render adds name", CaptureConsent.render(CaptureConsent.templates[0], yourName: "Alex").hasSuffix("- Alex")))
 
         // Window choice
         out.append(("zoom window chosen", CaptureSnapshotter.isCallWindow(bundleID: "us.zoom.xos", title: "")))

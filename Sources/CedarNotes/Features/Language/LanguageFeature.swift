@@ -105,7 +105,7 @@ struct LanguageRouteView: View {
             Text("Names and jargon the speech engine should listen for (people, products, companies).")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                TextField("e.g. Jory, Cedarbench", text: $newPhrase)
+                TextField("e.g. Park, Exampleco", text: $newPhrase)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280)
                     .onSubmit { addPhrase() }
@@ -247,17 +247,17 @@ enum LanguageTests {
 
         1
         00:00:01.500 --> 00:00:04.250
-        <v Phil Williams>Let's review the Cedarbench pipeline.</v>
+        <v Alex Reed>Let's review the Exampleco pipeline.</v>
 
         2
         00:00:05.000 --> 00:00:08.000
-        <v Justin Jory>Two new targets came in yesterday.</v>
+        <v Jordan Park>Two new targets came in yesterday.</v>
         """
         let vttCues = TranscriptParsers.parseVTT(vtt)
         r.append(("VTT parser reads cues, speakers and times",
                   vttCues.count == 2
-                  && vttCues[0].speaker == "Phil Williams"
-                  && vttCues[0].text.contains("Cedarbench pipeline")
+                  && vttCues[0].speaker == "Alex Reed"
+                  && vttCues[0].text.contains("Exampleco pipeline")
                   && abs(vttCues[0].start - 1.5) < 0.001
                   && abs(vttCues[1].end - 8.0) < 0.001))
 
@@ -265,31 +265,31 @@ enum LanguageTests {
         let srt = """
         1
         00:00:10,000 --> 00:00:12,500
-        Phil: Ship the release on Friday.
+        Alex: Ship the release on Friday.
 
         2
         00:00:13,000 --> 00:00:15,000
-        Justin: Agreed, Friday works.
+        Jordan: Agreed, Friday works.
         """
         let srtCues = TranscriptParsers.parseSRT(srt)
         r.append(("SRT parser reads cues, speakers and comma times",
                   srtCues.count == 2
-                  && srtCues[0].speaker == "Phil"
+                  && srtCues[0].speaker == "Alex"
                   && abs(srtCues[0].start - 10.0) < 0.001
                   && srtCues[1].text.contains("Friday works")))
 
         // --- Teams text copy ---
         let teams = """
-        Phil Williams 0:05
+        Alex Reed 0:05
         Welcome everyone to the call.
 
-        Justin Jory 1:12
+        Jordan Park 1:12
         Thanks for having me.
         """
         let teamsCues = TranscriptParsers.parseTeamsText(teams)
         r.append(("Teams text parser reads speakers and offsets",
                   teamsCues.count == 2
-                  && teamsCues[0].speaker == "Phil Williams"
+                  && teamsCues[0].speaker == "Alex Reed"
                   && abs(teamsCues[1].start - 72.0) < 0.001
                   && teamsCues[0].end == teamsCues[1].start))
 
@@ -306,19 +306,19 @@ enum LanguageTests {
 
         // --- Merge of consecutive same-speaker cues ---
         let merged = TranscriptParsers.merged([
-            ParsedCue(start: 0, end: 1, speaker: "Phil", text: "first part"),
-            ParsedCue(start: 2, end: 3, speaker: "Phil", text: "second part"),
-            ParsedCue(start: 10, end: 11, speaker: "Justin", text: "reply"),
+            ParsedCue(start: 0, end: 1, speaker: "Alex", text: "first part"),
+            ParsedCue(start: 2, end: 3, speaker: "Alex", text: "second part"),
+            ParsedCue(start: 10, end: 11, speaker: "Jordan", text: "reply"),
         ])
         r.append(("merge joins consecutive same-speaker cues",
                   merged.count == 2 && merged[0].text == "first part second part"))
 
         // --- Replacement rules (pure) ---
         let fixed = LanguageStore.applyRules(
-            [(from: "granola", to: "CedarNotes"), (from: "cedar bench", to: "Cedarbench")],
-            to: "we use granola at cedar bench every day")
+            [(from: "granola", to: "CedarNotes"), (from: "example co", to: "Exampleco")],
+            to: "we use granola at example co every day")
         r.append(("replacement list applied, case-insensitive",
-                  fixed == "we use CedarNotes at Cedarbench every day"))
+                  fixed == "we use CedarNotes at Exampleco every day"))
         r.append(("replacement keeps unmatched text",
                   LanguageStore.applyRules([(from: "granola", to: "CedarNotes")], to: "nothing to change") == "nothing to change"))
 
@@ -334,12 +334,12 @@ enum LanguageTests {
         r.append(("replacement deleted", !LanguageStore.replacements().contains(where: { $0.id == rule.id })))
 
         // --- Vocabulary bias list ---
-        LanguageStore.addVocabulary("ZZ Test Jory")
-        LanguageStore.addVocabulary("ZZ Test Cedarbench")
+        LanguageStore.addVocabulary("ZZ Test Park")
+        LanguageStore.addVocabulary("ZZ Test Exampleco")
         LanguageStore.addVocabulary("zz test jory") // duplicate, different case
         let bias = LanguageStore.contextualStrings()
         r.append(("vocabulary bias list built, trimmed and deduped",
-                  bias == ["ZZ Test Jory", "ZZ Test Cedarbench"]))
+                  bias == ["ZZ Test Park", "ZZ Test Exampleco"]))
         LanguageStore.addVocabulary("   ")
         r.append(("blank vocabulary entry ignored", LanguageStore.contextualStrings() == bias))
         // Cap respected: add enough junk to overflow, then confirm the cap and clean up.
@@ -395,9 +395,9 @@ enum LanguageTests {
             let segs = Database.shared.segments(meetingId: result.meetingId)
             r.append(("imported transcript lands in the library with speakers",
                   segs.count == 2
-                      && segs[0].channel == "Phil Williams"
-                      && segs[1].channel == "Justin Jory"
-                      && segs[0].text.contains("Cedarbench pipeline")))
+                      && segs[0].channel == "Alex Reed"
+                      && segs[1].channel == "Jordan Park"
+                      && segs[0].text.contains("Exampleco pipeline")))
             let dup = try? TranscriptImport.importText(vtt, title: title, date: Date(timeIntervalSince1970: 1_700_000_000))
             r.append(("duplicate import rejected", dup == nil))
             for seg in segs { Database.shared.deleteSegment(id: seg.id) }

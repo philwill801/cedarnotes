@@ -10,6 +10,8 @@ struct MeetingDetailView: View {
     @State private var renameFrom: String?
     @State private var renameTo: String = ""
     @State private var copied = false
+    @State private var reliableAudioRows: Set<Int64> = []
+    @StateObject private var quotePlayer = AudioPlayer()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -21,9 +23,17 @@ struct MeetingDetailView: View {
                     // transcript, so a small window can always reach the top.
                     headerExtras
                     FeatureDetailSections(meeting: meeting)
+                    if let notice = state.captureNotices[meeting.id] {
+                        Label(notice, systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20).padding(.vertical, 6)
+                    }
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(segments) { segment in
-                            TranscriptRow(segment: segment)
+                            TranscriptRow(segment: segment, playQuote: reliableAudioRows.contains(segment.id) ? {
+                                quotePlayer.playAt(meetingID: meeting.id, seconds: segment.t)
+                            } : nil)
                         }
                         if meeting.id == currentRecordingId {
                             if !state.liveYou.isEmpty {
@@ -86,6 +96,8 @@ struct MeetingDetailView: View {
         }
         .onExitCommand { if meeting.id != currentRecordingId { leaveNote() } }
         .onAppear(perform: reload)
+        .onDisappear { quotePlayer.stop() }
+        .onChange(of: processing) { _, _ in reload() }
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
             if meeting.id == currentRecordingId || state.workingOnMeeting.contains(meeting.id) {
                 reload()
@@ -164,98 +176,123 @@ struct MeetingDetailView: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .help("Back to the list of calls (Esc)")
             }
-            HStack(alignment: .top, spacing: 12) {
-                AppBubble(appName: meeting.appName, size: 40)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(meeting.title)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(2)
-                    HStack(spacing: 8) {
-                        Text(meeting.startedAt.formatted(date: .abbreviated, time: .shortened))
-                        if let duration = meeting.durationText {
-                            Text("· \(duration)")
-                        }
-                        if !meeting.appName.isEmpty && meeting.appName != "Manual" {
-                            Text("· \(meeting.appName)")
-                        }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    headerIdentity.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    headerActions.labelStyle(.titleAndIcon)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    headerIdentity
+                    ViewThatFits(in: .horizontal) {
+                        headerActions.labelStyle(.titleAndIcon)
+                            .fixedSize(horizontal: true, vertical: false)
+                        headerActions.labelStyle(.iconOnly)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 8)
-
-                if meeting.status == "recording" {
-                    StatusPill(text: "Recording", color: .red, pulsing: true)
-                } else if processing {
-                    StatusPill(text: "Processing", color: CedarTheme.accent, pulsing: true)
-                }
-
-                if meeting.status == "done", currentRecordingId == nil, let mins = meeting.durationMinutesForSplit, mins >= 10 {
-                    Menu {
-                        ForEach(SplitChoices.minutes(total: mins), id: \.self) { m in
-                            Button("After \(m) min") {
-                                if let newId = Database.shared.splitMeeting(id: meeting.id, at: Double(m) * 60) {
-                                    state.reloadMeetings()
-                                    state.summarize(meetingId: meeting.id)
-                                    state.summarize(meetingId: newId)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Split", systemImage: "scissors")
-                    }
-                    .controlSize(.small)
-                    .help("Two calls recorded as one? Split them at a time.")
-                }
-                if meeting.status == "done", currentRecordingId == nil {
-                    Button {
-                        state.startRecording(appName: meeting.appName, manual: true, resumeMeetingId: meeting.id)
-                    } label: {
-                        Label("Resume", systemImage: "record.circle")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Keep recording into this same note")
-                }
-
-                Button {
-                    copyTranscript()
-                } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Copy the full transcript")
-
-                Button(role: .destructive) {
-                    CallEraser.confirmAndErase(meeting, state: state)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Delete this call forever: transcript, notes, summary and audio")
-
-                Menu {
-                    Button("Summarize again") { state.summarize(meetingId: meeting.id) }
-                    if SpeakerSplitter.isReady() {
-                        Button("Split speakers again") { state.splitSpeakers(meetingId: meeting.id) }
-                    }
-                    Divider()
-                    Button("Move to Trash", role: .destructive) { state.delete(meetingId: meeting.id) }
-                    Button("Delete forever…", role: .destructive) { CallEraser.confirmAndErase(meeting, state: state) }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 24)
             }
-
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    private var headerIdentity: some View {
+        HStack(alignment: .top, spacing: 12) {
+            AppBubble(appName: meeting.appName, size: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(meeting.title)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(headerMetadata)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var headerMetadata: String {
+        var pieces = [meeting.startedAt.formatted(date: .abbreviated, time: .shortened)]
+        if let duration = meeting.durationText { pieces.append(duration) }
+        if !meeting.appName.isEmpty && meeting.appName != "Manual" { pieces.append(meeting.appName) }
+        return pieces.joined(separator: " · ")
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 8) {
+        if meeting.status == "recording" {
+            StatusPill(text: "Recording", color: .red, pulsing: true)
+        } else if processing {
+            StatusPill(text: "Processing", color: CedarTheme.accent, pulsing: true)
+        }
+
+        if meeting.status == "done", currentRecordingId == nil, !RecordedAudioSource.supportsQuotePlayback(meeting.appName), let mins = meeting.durationMinutesForSplit, mins >= 10 {
+            Menu {
+                ForEach(SplitChoices.minutes(total: mins), id: \.self) { m in
+                    Button("After \(m) min") {
+                        if let newId = Database.shared.splitMeeting(id: meeting.id, at: Double(m) * 60) {
+                            state.reloadMeetings()
+                            state.summarize(meetingId: meeting.id)
+                            state.summarize(meetingId: newId)
+                        }
+                    }
+                }
+            } label: {
+                Label("Split", systemImage: "scissors")
+            }
+            .controlSize(.small)
+            .help("Two calls recorded as one? Split them at a time.")
+        }
+        if meeting.status == "done", currentRecordingId == nil, !RecordedAudioSource.supportsQuotePlayback(meeting.appName) {
+            Button {
+                state.startRecording(appName: meeting.appName, manual: true, resumeMeetingId: meeting.id)
+            } label: {
+                Label("Resume", systemImage: "record.circle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Keep recording into this same note")
+        }
+
+        Button {
+            copyTranscript()
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Copy the full transcript")
+
+        Button(role: .destructive) {
+            CallEraser.confirmAndErase(meeting, state: state)
+        } label: {
+            Label("Delete", systemImage: "trash")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Delete this call forever: transcript, notes, summary and audio")
+
+        Menu {
+            Button("Summarize again") { state.summarize(meetingId: meeting.id) }
+            if SpeakerSplitter.isReady() {
+                Button("Split speakers again") { state.splitSpeakers(meetingId: meeting.id) }
+            }
+            Divider()
+            Button("Move to Trash", role: .destructive) { state.delete(meetingId: meeting.id) }
+            Button("Delete forever…", role: .destructive) { CallEraser.confirmAndErase(meeting, state: state) }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 17))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 24)
+        }
     }
 
     /// Everything under the title row (notices, speakers, summary). It lives INSIDE
@@ -467,6 +504,8 @@ struct MeetingDetailView: View {
     }
 
     private func reload() {
+        reliableAudioRows = RecordedAudioSource.supportsQuotePlayback(meeting.appName)
+            ? Database.shared.reliableAudioSegmentIDs(meetingID: meeting.id) : []
         segments = Database.shared.segments(meetingId: meeting.id)
         let found = Database.shared.entities(meetingId: meeting.id)
         peopleEntities = found.people
@@ -489,12 +528,14 @@ private struct TranscriptRow: View {
     let t: TimeInterval?
     let text: String
     var live: Bool = false
+    var playQuote: (() -> Void)?
 
-    init(segment: Segment) {
+    init(segment: Segment, playQuote: (() -> Void)? = nil) {
         self.channel = segment.channel
         self.t = segment.t
         self.text = segment.text
         self.live = false
+        self.playQuote = playQuote
     }
 
     init(channel: String, t: TimeInterval?, text: String, live: Bool) {
@@ -502,6 +543,7 @@ private struct TranscriptRow: View {
         self.t = t
         self.text = text
         self.live = live
+        self.playQuote = nil
     }
 
     var body: some View {
@@ -512,7 +554,12 @@ private struct TranscriptRow: View {
                     Text(channel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CedarTheme.speakerColor(channel))
-                    if let t {
+                    if let t, let playQuote {
+                        Button(action: playQuote) { Label(Database.formatClock(t), systemImage: "play.circle") }
+                            .buttonStyle(.plain)
+                            .font(.caption2)
+                            .accessibilityLabel("Play audio from \(Database.formatClock(t))")
+                    } else if let t {
                         Text(Database.formatClock(t))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)

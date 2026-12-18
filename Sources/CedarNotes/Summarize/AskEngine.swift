@@ -8,7 +8,7 @@ enum AskOutcome {
     case unavailable(String)
 }
 
-/// Mid-call questions about the transcript so far, on-device only (Phil's rule:
+/// Mid-call questions about the transcript so far, on-device only (Alex's rule:
 /// no paid services, nothing leaves the Mac). Same two engines as Summarizer:
 /// 1) Apple Intelligence (built into macOS 26+)
 /// 2) Ollama (free local models at 127.0.0.1:11434)

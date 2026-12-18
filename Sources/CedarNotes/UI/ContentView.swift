@@ -1,5 +1,70 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import AppKit
+
+/// Do not instantiate database-backed views until the background warmup finishes.
+struct LibraryStartupView: View {
+    @EnvironmentObject private var state: AppState
+    @State private var recoveryCode = ""
+
+    var body: some View {
+        if state.startupLibraryReady {
+            ContentView()
+        } else {
+            VStack(spacing: 14) {
+                AppIconMark(size: 40)
+                if let notice = state.startupLibraryPhase.notice {
+                    Text(notice)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("libraryStartupNotice")
+                }
+                if state.startupLibraryPhase == .recoveryLocked {
+                    SecureField("CedarNotes recovery code", text: $recoveryCode)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 310)
+                        .disabled(state.recoveryUnlockInProgress)
+                        .accessibilityIdentifier("libraryRecoveryCode")
+                    Button("Unlock library", action: unlockRecovery)
+                        .disabled(state.recoveryUnlockInProgress || !LibraryRecovery.isValidCode(recoveryCode))
+                        .accessibilityIdentifier("libraryRecoveryUnlock")
+                }
+                if state.startupLibraryPhase == .recoveryLocked || state.startupLibraryPhase == .unavailable {
+                    Button(state.startupLibraryPhase == .recoveryLocked ? "Try macOS Keychain instead" : "Retry macOS Keychain") {
+                        recoveryCode = ""
+                        state.tryOriginalKeychainForRecovery()
+                    }
+                    .disabled(state.recoveryUnlockInProgress)
+                    .accessibilityIdentifier("libraryRecoveryTryKeychain")
+                    .help("For a lost recovery code. This asks macOS to read your original library key. Nothing is reset.")
+                    if let progress = state.recoveryProgressMessage {
+                        ProgressView().controlSize(.small)
+                        Text(progress).font(.callout).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("libraryRecoveryProgress")
+                    }
+                    if let message = state.recoveryUnlockProblem {
+                        Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .accessibilityIdentifier("libraryRecoveryError")
+                    }
+                }
+                if FileManager.default.fileExists(atPath: Updater.previousAppURL.path) {
+                    Button("Show Previous App") { UpdateMenu.shared.showPreviousApp() }
+                        .accessibilityIdentifier("showPreviousCedarNotesApp")
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+    private func unlockRecovery() {
+        let submitted = recoveryCode
+        recoveryCode = ""
+        state.unlockRecoveryLibrary(code: submitted)
+    }
+
+}
 
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
@@ -48,6 +113,14 @@ struct ContentView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                if state.recording == .idle {
+                    Button { state.startPhoneRecording() } label: {
+                        Image(systemName: "phone.circle").font(.system(size: 22))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Record speakerphone")
+                    .help("Record a speakerphone call using only this Mac's microphone")
+                }
                 sidebarRecordButton
             }
             .padding(.horizontal, 12)
@@ -144,7 +217,11 @@ struct ContentView: View {
                             .controlSize(.small)
                             .help("Scan ~/Documents/Zoom for transcripts")
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
+                    Button(action: importAudioViaPanel) { Image(systemName: "waveform.badge.plus") }
+                        .accessibilityLabel("Import audio")
+                        .help("Import and transcribe an audio file on this Mac")
+                        .controlSize(.small)
                     Button { exportViaPanel() } label: {
                         Label("Export", systemImage: "square.and.arrow.up")
                     }
@@ -180,6 +257,16 @@ struct ContentView: View {
         }
     }
 
+    private func importAudioViaPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose an audio file. CedarNotes keeps an encrypted copy and transcribes it on this Mac."
+        if panel.runModal() == .OK, let url = panel.url { state.importAudio(url) }
+    }
+
     private func exportViaPanel() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -194,7 +281,7 @@ struct ContentView: View {
 
     private var sidebarStatus: String {
         switch state.recording {
-        case .idle: return "On-device and private"
+        case .idle: return state.statusLine.isEmpty ? "On-device and private" : state.statusLine
         case .starting: return "Starting…"
         case .recording(_, _, let appName):
             // During recording the sidebar shows the live status line so speech-engine
@@ -356,7 +443,7 @@ private struct WelcomeView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 WelcomeStep(number: 1, title: "Join a call", detail: "Zoom, Meet, Teams, anything. CedarNotes notices and starts on its own.")
-                WelcomeStep(number: 2, title: "Approve the prompts", detail: "macOS asks once for screen audio, microphone, and speech recognition.")
+                WelcomeStep(number: 2, title: "Approve the prompts", detail: "macOS may ask separately for screen audio, microphone, and speech recognition.")
                 WelcomeStep(number: 3, title: "Find it all here", detail: "Transcripts, per-speaker labels, summaries, and full-text search.")
             }
             .padding(.bottom, 26)
@@ -372,6 +459,13 @@ private struct WelcomeView: View {
             .buttonStyle(.borderedProminent)
             .tint(CedarTheme.accent)
             .controlSize(.large)
+            Button { state.startPhoneRecording() } label: {
+                Label("Record speakerphone", systemImage: "phone.circle")
+            }
+            .padding(.top, 8)
+            .help("Uses only this Mac's microphone")
+            .disabled(state.recording != .idle)
+
 
             Spacer()
             Spacer()

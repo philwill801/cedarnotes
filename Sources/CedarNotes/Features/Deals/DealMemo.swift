@@ -113,7 +113,7 @@ enum DealMemo {
         QUESTIONS FOR NEXT CALL
         - Why did Q2 dip?
         NEXT STEPS
-        - [Phil] request the data room
+        - [Alex] request the data room
         """
         let transcript = "Growth has been around 40% year over year. Our EBITDA last year was about $900k. We talked about other things."
         let f = fields(summary: summary, transcript: transcript)
@@ -128,7 +128,7 @@ enum DealMemo {
         if let f1 = fo1 { LibraryStore.deleteFolder(id: f1.id) }
         Database.shared.deleteMeeting(id: meetingId)
         return [
-            ("Deal: sections are read from the template summary", f.arr == "$4.2M ARR, 80% recurring" && f.churn == "6% annual logo churn" && f.redFlags.count == 2 && f.nextSteps == ["[Phil] request the data room"]),
+            ("Deal: sections are read from the template summary", f.arr == "$4.2M ARR, 80% recurring" && f.churn == "6% annual logo churn" && f.redFlags.count == 2 && f.nextSteps == ["[Alex] request the data room"]),
             ("Deal: 'None.' sections are filled from figures said next to the keyword", f.growth == "40%" && f.ebitda == "$900k"),
             ("Deal: asking price and terms are kept as written", f.askingPrice == "$16M, 30% seller note"),
             ("Deal: memo has the table, red flags and next steps", m.contains("| ARR / revenue | $4.2M ARR, 80% recurring |") && m.contains("- One customer is 35% of revenue") && m.contains("## Next steps")),
@@ -141,6 +141,7 @@ enum DealMemo {
 }
 
 struct DealMemoSection: View {
+    @EnvironmentObject private var state: AppState
     let meeting: Meeting
     @State private var target = ""
     @State private var memo = ""
@@ -158,7 +159,10 @@ struct DealMemoSection: View {
                             note = ""
                         }
                         Button("File under target folder") {
-                            if DealMemo.file(meetingId: meeting.id, target: target) != nil { note = "Filed under \(DealMemo.folderName(for: target))." }
+                            if DealMemo.file(meetingId: meeting.id, target: target) != nil {
+                                note = "Filed under \(DealMemo.folderName(for: target))."
+                                state.reloadMeetings()
+                            }
                             else { note = "Type the target company first." }
                         }
                         if !memo.isEmpty {

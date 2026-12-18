@@ -162,9 +162,9 @@ enum PeopleTests {
         }
 
         // 4. Profile text appears in the summary prompt.
-        PeopleStore.setProfile(PeopleProfile(role: "ZZ Test Role", company: "", glossary: "CedarBench", style: "concise", length: "short"))
+        PeopleStore.setProfile(PeopleProfile(role: "ZZ Test Role", company: "", glossary: "ExampleCo", style: "concise", length: "short"))
         let guidanceText = PeopleStore.profileGuidance()
-        r.append(("profile guidance mentions role and glossary", guidanceText.contains("ZZ Test Role") && guidanceText.contains("CedarBench")))
+        r.append(("profile guidance mentions role and glossary", guidanceText.contains("ZZ Test Role") && guidanceText.contains("ExampleCo")))
         PeopleFeature.start()
         let g = Summarizer.guidanceHook?(nil) ?? Summarizer.Guidance()
         Summarizer.activeGuidance = g

@@ -35,8 +35,14 @@ final class MicCapture {
             }
         }
         engine.prepare()
-        try engine.start()
-        running = true
+        do {
+            try engine.start()
+            running = true
+        } catch {
+            input.removeTap(onBus: 0)
+            engine.stop()
+            throw error
+        }
     }
 
     func stop() {

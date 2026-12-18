@@ -8,7 +8,7 @@ import CoreMedia
 /// models need the Dictation system setting) and AnalyzerChannelTranscriber
 /// (SpeechAnalyzer, macOS 26+; manages its own on-device model assets and does
 /// NOT need Dictation). Both are strictly on-device: no server fallback exists
-/// (Phil's decision, 2026-11-30).
+/// (Alex's decision, 2026-11-30).
 protocol LiveChannelTranscribing: AnyObject {
     /// Finalized utterances: (text, seconds since meeting start)
     var onFinal: (String, TimeInterval) -> Void { get set }
@@ -197,6 +197,7 @@ enum AnalyzerModule {
 @available(macOS 26.0, *)
 final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     typealias Channel = ChannelTranscriber.Channel
+    private typealias InputContinuation = AsyncStream<AnalyzerInput>.Continuation
 
     let channel: Channel
     var onFinal: (String, TimeInterval) -> Void = { _, _ in }
@@ -205,158 +206,204 @@ final class AnalyzerChannelTranscriber: LiveChannelTranscribing {
     var onFatalError: (String) -> Void = { _ in }
     var onStatus: (String) -> Void = { _ in }
 
+    private let lock = NSLock()
+    private var gate = AnalyzerStartupGate<AVAudioPCMBuffer>()
+    private var started = false
     private var meetingStart = Date()
-    private var stopped = false
-    private var ready = false
     private var analyzer: SpeechAnalyzer?
-    private var continuation: AsyncStream<AnalyzerInput>.Continuation?
+    private var continuation: InputContinuation?
     private var converter: AnalyzerBufferConverter?
     private var resultTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
-    private var reservedLocale: Locale?
-    private var ownsReservation = false
-    private let lock = NSLock()
-    /// Buffers captured while the engine prepares. Newest ~500 chunks kept.
-    private var pending: [AVAudioPCMBuffer] = []
+    private var reservation: Locale?
 
     init(channel: Channel) {
         self.channel = channel
     }
 
     func start(meetingStart: Date) {
-        self.meetingStart = meetingStart
-        stopped = false
-        startTask = Task { [weak self] in
-            await self?.startAsync()
+        lock.withLock {
+            // An engine belongs to one recording. Callers create a new engine
+            // for the next recording rather than racing the old async task.
+            guard !started, !gate.isStopped else { return }
+            started = true
+            self.meetingStart = meetingStart
+            startTask = Task { [weak self] in
+                await self?.startAsync()
+            }
         }
     }
 
+    private var isStopped: Bool { lock.withLock { gate.isStopped } }
+
     private func startAsync() async {
+        // Until the engine is installed under the lock, startup owns these.
+        // If stop wins any await, the uninstalled engine/locale is cleaned up
+        // by this task rather than republishing an already-stopped session.
+        var provisionalAnalyzer: SpeechAnalyzer?
+        var provisionalContinuation: InputContinuation?
+        var provisionalReservation: Locale?
+        defer {
+            provisionalContinuation?.finish()
+            Self.cancelAndRelease(analyzer: provisionalAnalyzer, locale: provisionalReservation)
+        }
         do {
             try Task.checkCancellation()
-            let (module, created) = try await AnalyzerModule.prepare(live: true, status: onStatus)
-            ownsReservation = created
-            reservedLocale = module.locale
+            let (module, created) = try await AnalyzerModule.prepare(live: true) { [weak self] status in
+                guard let self, !self.isStopped else { return }
+                self.onStatus(status)
+            }
+            if created { provisionalReservation = module.locale }
             try Task.checkCancellation()
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.speechModule]) else {
                 throw AnalyzerEngineError.noCompatibleFormat
             }
+            try Task.checkCancellation()
             let analyzer = SpeechAnalyzer(modules: [module.speechModule])
+            provisionalAnalyzer = analyzer
             let (inputSequence, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
+            provisionalContinuation = continuation
             try await analyzer.start(inputSequence: inputSequence)
+            try Task.checkCancellation()
 
-            lock.lock()
-            self.analyzer = analyzer
-            self.continuation = continuation
-            self.converter = AnalyzerBufferConverter(outputFormat: format)
-            let queued = pending
-            pending.removeAll()
-            ready = true
-            lock.unlock()
-            for buffer in queued { feed(buffer) }
-            NSLog("CedarNotes: SpeechAnalyzer channel ready (%@, module %@, %.0fHz)", channel.rawValue, module.name, format.sampleRate)
-
-            switch module {
-            case .transcriber(let t, _):
-                resultTask = Task { [weak self] in
-                    do {
-                        for try await r in t.results {
-                            self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
-                        }
-                    } catch is CancellationError {
-                    } catch {
-                        guard let self, !self.stopped else { return }
-                        self.onError("speech analyzer stream ended: \(error.localizedDescription)")
-                    }
-                }
-            case .dictation(let d, _):
-                resultTask = Task { [weak self] in
-                    do {
-                        for try await r in d.results {
-                            self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
-                        }
-                    } catch is CancellationError {
-                    } catch {
-                        guard let self, !self.stopped else { return }
-                        self.onError("speech analyzer stream ended: \(error.localizedDescription)")
-                    }
-                }
+            let installed = lock.withLock {
+                guard gate.activate() else { return false }
+                self.analyzer = analyzer
+                self.continuation = continuation
+                self.converter = AnalyzerBufferConverter(outputFormat: format)
+                self.reservation = provisionalReservation
+                provisionalAnalyzer = nil
+                provisionalContinuation = nil
+                provisionalReservation = nil
+                return true
+            }
+            guard installed else { return }
+            let results = consumeResults(module)
+            let added = lock.withLock {
+                guard !gate.isStopped else { return false }
+                resultTask = results
+                return true
+            }
+            guard added else { results.cancel(); return }
+            drainPending(continuation: continuation, analyzer: analyzer)
+            if !isStopped {
+                NSLog("CedarNotes: SpeechAnalyzer channel ready (%@, module %@, %.0fHz)", channel.rawValue, module.name, format.sampleRate)
             }
         } catch is CancellationError {
             // Recording stopped while the engine was preparing.
         } catch {
-            guard !stopped else { return }
+            guard !isStopped else { return }
             NSLog("CedarNotes: SpeechAnalyzer failed to start (%@): %@", channel.rawValue, error.localizedDescription)
             onFatalError("Live transcription could not start (\(error.localizedDescription)). Audio is still being saved; transcribe it after the call from the meeting view.")
         }
     }
 
+    private func consumeResults(_ module: AnalyzerModule) -> Task<Void, Never> {
+        switch module {
+        case .transcriber(let t, _):
+            return Task { [weak self] in
+                do {
+                    for try await r in t.results {
+                        self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
+                    }
+                } catch is CancellationError {
+                } catch {
+                    guard let self, !self.isStopped else { return }
+                    self.onError("speech analyzer stream ended: \(error.localizedDescription)")
+                }
+            }
+        case .dictation(let d, _):
+            return Task { [weak self] in
+                do {
+                    for try await r in d.results {
+                        self?.receive(String(r.text.characters), isFinal: r.isFinal, start: CMTimeGetSeconds(r.range.start))
+                    }
+                } catch is CancellationError {
+                } catch {
+                    guard let self, !self.isStopped else { return }
+                    self.onError("speech analyzer stream ended: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func drainPending(continuation: InputContinuation, analyzer: SpeechAnalyzer) {
+        while true {
+            switch lock.withLock({ gate.nextBatch() }) {
+            case .buffers(let queued): for buffer in queued { feed(buffer) }
+            case .finish:
+                finishInput(continuation: continuation, analyzer: analyzer)
+                return
+            case .ready, .inactive: return
+            }
+        }
+    }
+
     private func receive(_ raw: String, isFinal: Bool, start: Double) {
-        guard !stopped else { return }
+        let origin = lock.withLock { gate.isStopped ? nil : meetingStart }
+        guard let origin else { return }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if isFinal {
-            onFinal(text, start.isFinite && start >= 0 ? start : Date().timeIntervalSince(meetingStart))
+            onFinal(text, start.isFinite && start >= 0 ? start : Date().timeIntervalSince(origin))
         } else {
             onPartial(text)
         }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        guard !stopped else { return }
-        lock.lock()
-        if ready {
-            lock.unlock()
-            feed(buffer)
-        } else {
-            pending.append(buffer)
-            if pending.count > 500 { pending.removeFirst(pending.count - 500) }
-            lock.unlock()
-        }
+        if lock.withLock({ gate.append(buffer) }) == .forward { feed(buffer) }
     }
 
     private func feed(_ buffer: AVAudioPCMBuffer) {
-        guard let converter, let continuation else { return }
+        let pipes = lock.withLock { (converter, continuation) }
+        guard let converter = pipes.0, let continuation = pipes.1 else { return }
         do {
             let out = try converter.convert(buffer)
             guard out.frameLength > 0 else { return }
             continuation.yield(AnalyzerInput(buffer: out))
         } catch {
+            guard !isStopped else { return }
             onError("audio conversion: \(error.localizedDescription)")
         }
     }
 
+    private func finishInput(continuation: InputContinuation, analyzer: SpeechAnalyzer) {
+        continuation.finish()
+        Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+    }
+
     func endAudio() {
-        lock.lock()
-        let cont = continuation
-        let analyzer = self.analyzer
-        lock.unlock()
-        cont?.finish()
-        if let analyzer {
-            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        let pair: (InputContinuation, SpeechAnalyzer)? = lock.withLock {
+            guard gate.end(), let continuation, let analyzer else { return nil }
+            return (continuation, analyzer)
         }
+        if let pair { finishInput(continuation: pair.0, analyzer: pair.1) }
     }
 
     func stop() {
-        stopped = true
-        startTask?.cancel()
-        startTask = nil
-        resultTask?.cancel()
-        resultTask = nil
-        lock.lock()
-        let analyzer = self.analyzer
-        self.analyzer = nil
-        self.continuation = nil
-        self.converter = nil
-        pending.removeAll()
-        ready = false
-        lock.unlock()
-        if let analyzer {
-            Task { await analyzer.cancelAndFinishNow() }
+        let state = lock.withLock {
+            gate.stop()
+            let state = (startTask, resultTask, continuation, analyzer, reservation)
+            self.startTask = nil
+            self.resultTask = nil
+            self.continuation = nil
+            self.analyzer = nil
+            self.converter = nil
+            self.reservation = nil
+            return state
         }
-        if ownsReservation, let locale = reservedLocale {
-            ownsReservation = false
-            Task { _ = await AssetInventory.release(reservedLocale: locale) }
+        state.0?.cancel()
+        state.1?.cancel()
+        state.2?.finish()
+        Self.cancelAndRelease(analyzer: state.3, locale: state.4)
+    }
+
+    private static func cancelAndRelease(analyzer: SpeechAnalyzer?, locale: Locale?) {
+        guard analyzer != nil || locale != nil else { return }
+        Task {
+            if let analyzer { await analyzer.cancelAndFinishNow() }
+            if let locale { _ = await AssetInventory.release(reservedLocale: locale) }
         }
     }
 }

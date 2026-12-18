@@ -40,6 +40,30 @@ final class SpeakerSplitter {
             && FileManager.default.fileExists(atPath: modelDir.appendingPathComponent("embedding.onnx").path)
     }
 
+    /// Local, per-recording windows. No voiceprint path is supplied, so no
+    /// reference voice data is written or matched to prior calls.
+    static func phoneWindows(at audio: URL) async throws -> PhoneSpeakerPolicy.ModelOutput {
+        try await Task.detached(priority: .utility) {
+            guard let helper = helperURL(), let python = pythonURL() else { throw SplitError.helperMissing }
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("cedarnotes-speaker-\(UUID())", isDirectory: true)
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: work) }
+            let out = work.appendingPathComponent("windows.json")
+            let p = Process()
+            p.executableURL = python
+            p.arguments = [helper.path, audio.path, out.path, "--phone"]
+            p.standardError = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            var env = ProcessInfo.processInfo.environment
+            env["CEDARNOTES_MODEL_DIR"] = modelDir.path
+            p.environment = env
+            try p.run()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { throw SplitError.pythonFailed("The local speaker model did not finish.") }
+            return try JSONDecoder().decode(PhoneSpeakerPolicy.ModelOutput.self, from: Data(contentsOf: out))
+        }.value
+    }
+
     /// Run diarization for a finished meeting. Returns the distinct speaker labels applied.
     static func split(meetingId: Int64, audioURL: URL) async throws -> [String] {
         guard let helper = helperURL() else { throw SplitError.helperMissing }

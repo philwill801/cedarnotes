@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
 import AppKit
+import AVFoundation
+import CryptoKit
 
 /// One mid-call question and its on-device answer, shown in the meeting view.
 struct MeetingQA: Identifiable {
@@ -27,6 +29,13 @@ final class AppState: ObservableObject {
     @Published var liveOthers: String = ""
     @Published var meetings: [Meeting] = []
     @Published var statusLine: String = ""
+    @Published private(set) var startupLibraryPhase = LibraryStartupPhase.opening
+    var startupLibraryReady: Bool { startupLibraryPhase == .ready }
+    @Published private(set) var recoveryUnlockInProgress = false
+    @Published private(set) var recoveryUnlockProblem: String?
+    @Published private(set) var recoveryProgressMessage: String?
+    private let libraryOpenLane = DispatchQueue(label: "com.cedarnotes.library-open", qos: .userInitiated)
+    @Published private(set) var captureNotices: [Int64: String] = [:]
     @Published var importStatus: String = ""
     @Published var autoDetect: Bool {
         didSet { UserDefaults.standard.set(autoDetect, forKey: "autoDetect") }
@@ -55,6 +64,7 @@ final class AppState: ObservableObject {
     private let converter = PCMConverter()
     private var systemAudio: SystemAudioCapture?
     private var mic: MicCapture?
+    private var phoneCapture: PhoneCapture?
     private var youTranscriber: (any LiveChannelTranscribing)?
     private var othersTranscriber: (any LiveChannelTranscribing)?
     private var manualSession = false
@@ -62,9 +72,11 @@ final class AppState: ObservableObject {
     private var speakerTagger: SpeakerTagger?
     private var candidateStreak = 0
     private var silenceStreak = 0
-    private var lastSpeechAt = Date()
-    private var recordingStartedAt = Date()
-    private var currentAudioURL: URL?
+    private var idleTimer: Timer?
+    private var finishingCapture = false
+    private var libraryBackupInProgress = false
+    private var recordingActivity: RecordingActivity?
+    private var skipAutomaticSpeakerSplit: Set<Int64> = []
     private var resumedMeetings: Set<Int64> = []
     private var noCaptureWarned = false
     private var sleepObserver: NSObjectProtocol?
@@ -74,7 +86,6 @@ final class AppState: ObservableObject {
         autoDetect = UserDefaults.standard.object(forKey: "autoDetect") as? Bool ?? true
         askBeforeRecording = UserDefaults.standard.object(forKey: "askBeforeRecording") as? Bool ?? true
         statusLine = "Starting…"
-        startDetector()
         // Stop and save the recording when the Mac goes to sleep.
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -83,27 +94,95 @@ final class AppState: ObservableObject {
             }
         }
         PermissionModel.shared.refresh()
-        // Heavy startup work (Keychain + SQLCipher open) runs off the main
-        // thread so first launch can never hang the UI; the window appears
-        // immediately and the meeting list fills in when the database is ready.
+        // Recovery setup is opt-in and changes later launches to code-first.
+        // Do not make a competing Keychain call while awaiting the code.
+        switch LibraryRecovery.configuration(in: Database.storageDirectory()) {
+        case .present:
+            startupLibraryPhase = .recoveryLocked
+            statusLine = ""
+            LaunchLog.log("Library recovery: waiting for user code")
+            return
+        case .unavailable:
+            startupLibraryPhase = .recoveryLocked
+            statusLine = ""
+            recoveryUnlockProblem = "The local recovery copy could not be read. You can try the original key in macOS Keychain."
+            LaunchLog.log("Library recovery file unavailable; no automatic fallback")
+            return
+        case .absent: break
+        }
         LaunchLog.log("AppState init: warming database on a background thread")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            _ = Database.shared
-            LaunchLog.log("Database warmup finished")
+        libraryOpenLane.async { [weak self] in
+            let ready = Database.shared.isOpen
+            LaunchLog.log("Database warmup returned (open: \(ready))")
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.reloadMeetings()
-                if self.statusLine == "Starting…" { self.statusLine = "" }
-                self.recoverAndBackfill()
-                FeatureLifecycle.start()
+                self.startupLibraryPhase = self.startupLibraryPhase.didFinish(opened: ready)
+                self.statusLine = ""
+                if self.startupLibraryReady { self.didOpenLibrary() }
             }
         }
-        // If the Keychain stalls the warmup (locked login keychain), say so
-        // instead of showing "Starting…" forever.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self, self.statusLine == "Starting…" else { return }
-            LaunchLog.log("Database warmup still pending after 15s (keychain locked?)")
-            self.statusLine = "Setup is waiting on your Mac's Keychain. If this stays, restart CedarNotes after unlocking your login keychain."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.startupLibraryPhase == .opening else { return }
+            LaunchLog.log("Database warmup still pending after 3s")
+            self.startupLibraryPhase = self.startupLibraryPhase.deadlineElapsed()
+            self.statusLine = ""
+        }
+    }
+
+    func unlockRecoveryLibrary(code: String) {
+        startRecovery(message: "Checking the code and encrypted library…",
+                      failure: "CedarNotes could not verify the code and encrypted library. Nothing was replaced.",
+                      key: { try? LibraryRecovery.unlock(code: code, in: Database.storageDirectory()) })
+    }
+
+    func tryOriginalKeychainForRecovery() {
+        startRecovery(message: "Waiting for macOS Keychain. If a prompt appears, it is from macOS, not CedarNotes.",
+                      failure: "The original Keychain key could not open this library. The library, recovery copy and Keychain item were not replaced.",
+                      key: DatabaseKey.readOriginalForRecovery)
+    }
+
+    private func startRecovery(message: String, failure: String, key: @escaping @Sendable () -> [UInt8]?) {
+        guard !recoveryUnlockInProgress, startupLibraryPhase == .recoveryLocked || startupLibraryPhase == .unavailable else { return }
+        recoveryUnlockInProgress = true
+        recoveryUnlockProblem = nil
+        recoveryProgressMessage = message
+        libraryOpenLane.async { [weak self] in
+            let ready = key().map { Database.shared.openRecoveredLibrary(using: $0) } == true
+            LaunchLog.log(ready ? "Library recovery: unlocked" : "Library recovery: refused")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.recoveryUnlockInProgress = false
+                self.recoveryProgressMessage = nil
+                guard ready else {
+                    self.recoveryUnlockProblem = failure
+                    return
+                }
+                self.startupLibraryPhase = .ready
+                self.didOpenLibrary()
+            }
+        }
+    }
+
+    private func didOpenLibrary() {
+        reloadMeetings()
+        startDetector()
+        recoverAndBackfill()
+        refreshLegacyEntitiesAfterLibraryOpen()
+        FeatureLifecycle.start()
+    }
+
+    private func refreshLegacyEntitiesAfterLibraryOpen() {
+        guard !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }),
+              !UserDefaults.standard.bool(forKey: "cedarnotes.entities.v2") else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            for m in Database.shared.meetings() {
+                EntityExtractor.refresh(meetingId: m.id, title: m.title)
+                await Task.yield()
+            }
+            UserDefaults.standard.set(true, forKey: "cedarnotes.entities.v2")
+            self.reloadMeetings()
         }
     }
 
@@ -127,11 +206,43 @@ final class AppState: ObservableObject {
             guard let self else { return }
             for m in Database.shared.meetings() where m.status == "recording" {
                 if case let .recording(id, _, _) = self.recording, id == m.id { continue }
-                // End it where the transcript ends, not "now": a call left open over
-                // a weekend used to show as 101 hours long.
-                Database.shared.setEnded(id: m.id, at: DurationFix.endForUnfinished(started: m.startedAt, lastSegmentT: Database.shared.segments(meetingId: m.id).map { $0.t }.max()))
+                if self.workingOnMeeting.contains(m.id) { continue }
+                if RecordedAudioSource.supportsQuotePlayback(m.appName) {
+                    let parts = AudioParts.parts(meetingId: m.id, in: Database.audioDirectory())
+                    let frames = await Task.detached(priority: .utility) { () -> Int? in
+                        guard QuoteAudioClock.intactSequence(parts.map(\.lastPathComponent), meetingID: m.id) else { return nil }
+                        var frames = 0
+                        for part in parts {
+                            guard let n = try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: part)) else { return nil }
+                            frames += n
+                        }
+                        return frames
+                    }.value
+                    let end = m.startedAt.addingTimeInterval(Double(frames ?? 0) / 16000)
+                    Database.shared.setEnded(id: m.id, at: end)
+                    self.captureNotices[m.id] = frames == nil
+                        ? "Interrupted recording. Available audio was left untouched, but the full recording could not be verified."
+                        : "Recovered encrypted audio after an interruption. The last unfinished part may be missing."
+                    continue
+                }
+                // Recover existing standard capture audio only if it authenticates.
+                let parts = AudioParts.parts(meetingId: m.id, in: Database.audioDirectory())
+                let lastRow = Database.shared.segments(meetingId: m.id).map { $0.t }.max()
+                let frames = await Task.detached(priority: .utility) {
+                    parts.reduce(0) { sum, part in
+                        guard let count = try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: part)) else { return sum }
+                        return sum + count
+                    }
+                }.value
+                if frames > 0 {
+                    self.captureNotices[m.id] = "Recovered encrypted system audio. The last unfinished part may be missing."
+                }
+                let fallback = DurationFix.endForUnfinished(started: m.startedAt, lastSegmentT: lastRow)
+                Database.shared.setEnded(id: m.id, at: max(fallback, m.startedAt.addingTimeInterval(Double(frames)/16000)))
                 let wav = Database.audioDirectory().appendingPathComponent("meeting-\(m.id).wav")
-                if FileManager.default.fileExists(atPath: wav.path) { _ = AudioVault.encrypt(at: wav) }
+                if FileManager.default.fileExists(atPath: wav.path), !FileManager.default.fileExists(atPath: AudioVault.encryptedURL(for: wav).path) {
+                    _ = AudioVault.encrypt(at: wav)
+                }
                 NSLog("CedarNotes: closed out unfinished recording \(m.id)")
             }
             // One-time repair of calls already saved with an absurd length.
@@ -190,6 +301,12 @@ final class AppState: ObservableObject {
     /// transcription failed (e.g. Dictation off during the call).
     func retranscribe(meetingId: Int64) {
         guard !workingOnMeeting.contains(meetingId) else { return }
+        if let source = Database.shared.meetings().first(where: { $0.id == meetingId })?.appName,
+           RecordedAudioSource.supportsQuotePlayback(source) {
+            workingOnMeeting.insert(meetingId)
+            Task { await processPhoneAudio(meetingID: meetingId) }
+            return
+        }
         workingOnMeeting.insert(meetingId)
         statusLine = "Transcribing the saved audio on-device…"
         Task {
@@ -291,13 +408,61 @@ final class AppState: ObservableObject {
 
     // MARK: - Recording control
 
+    func startPhoneRecording() {
+        guard startupLibraryReady, case .idle = recording, !finishingCapture, !libraryBackupInProgress else { return }
+        guard let key = DatabaseKey.loadOrCreate() else {
+            statusLine = "Speakerphone recording was not started: the encryption key is unavailable."
+            return
+        }
+        recording = .starting
+        statusLine = "Starting microphone-only speakerphone recording…"
+        Task {
+            guard await MicCapture.requestPermission() else {
+                recording = .idle
+                statusLine = "Allow CedarNotes under System Settings > Privacy & Security > Microphone."
+                return
+            }
+            let started = Date()
+            let activity = RecordingActivity(started: ProcessInfo.processInfo.systemUptime)
+            guard let id = Database.shared.createAudioMeeting(title: MeetingTitle.make(appName: PhoneMeeting.source)) else {
+                recording = .idle
+                statusLine = "The app could not create a new speakerphone note. No audio was recorded."
+                return
+            }
+            do {
+                let capture = try PhoneCapture(meetingID: id, key: key, activity: activity)
+                try capture.start()
+                phoneCapture = capture
+            } catch {
+                Database.shared.deleteMeeting(id: id)
+                recording = .idle
+                statusLine = "Could not start the Mac microphone: \(error.localizedDescription)"
+                return
+            }
+            manualSession = true
+            noCaptureWarned = false
+            recordingActivity = activity
+            recording = .recording(meetingId: id, startedAt: started, appName: PhoneMeeting.source)
+            CaptureController.shared.begin(meetingId: id, startedAt: started, allowSnapshots: false)
+            startIdleTimer(meetingId: id)
+            reloadMeetings()
+            selectedMeetingId = id
+            statusLine = "Recording speakerphone through the Mac microphone only"
+        }
+    }
+
     /// Start recording. `manual` means the user clicked start; auto-detect will not stop it.
     func startRecording(appName: String, manual: Bool, resumeMeetingId: Int64? = nil) {
-        guard case .idle = recording else { return }
+        guard startupLibraryReady, case .idle = recording, !finishingCapture, !libraryBackupInProgress else { return }
+        if let resumeMeetingId,
+           Database.shared.meetings().first(where: { $0.id == resumeMeetingId }) .map({ RecordedAudioSource.supportsQuotePlayback($0.appName) }) ?? false {
+            statusLine = "Start a new speakerphone recording to capture another call."
+            return
+        }
         // Encryption preflight: refuse to record audio we cannot protect,
         // and say so loudly BEFORE a word is captured. loadOrCreate also
         // creates the key on first run, so nil means a real Keychain error.
-        guard DatabaseKey.loadOrCreate() != nil else {
+        guard let rawKey = DatabaseKey.loadOrCreate() else {
             NSLog("CedarNotes: WARNING audio key unavailable at record start; refusing to record unencrypted audio")
             statusLine = "WARNING: the audio encryption key is unavailable, so recording was NOT started (audio would be stored unencrypted). Quit and relaunch CedarNotes; if this persists, check Keychain Access."
             return
@@ -330,8 +495,8 @@ final class AppState: ObservableObject {
                 transcriptOrigin = Date()
             }
             let startedAt = Date()
-            lastSpeechAt = startedAt
-            recordingStartedAt = startedAt
+            let activity = RecordingActivity(started: ProcessInfo.processInfo.systemUptime)
+            recordingActivity = activity
             noCaptureWarned = false
             // Remember who was invited so speaker names can be suggested later.
             if let event = CalendarMonitor.shared.actionableEvent(recordingTitle: nil), !event.attendees.isEmpty {
@@ -340,12 +505,11 @@ final class AppState: ObservableObject {
             let audioURL = resumed == nil
                 ? Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
                 : Database.audioDirectory().appendingPathComponent("meeting-\(meetingId)-part\(Int(startedAt.timeIntervalSince1970)).wav")
-            self.currentAudioURL = audioURL
 
             let sys = SystemAudioCapture(converter: converter)
             let micCap = MicCapture(converter: converter)
             // Engine choice: SpeechAnalyzer (macOS 26+) manages its own on-device
-            // model and does NOT need the Dictation system setting (Phil's
+            // model and does NOT need the Dictation system setting (Alex's
             // requirement, 2026-12-02). Module policy inside AnalyzerModule:
             // Apple's new SpeechTranscriber model where the hardware supports it,
             // DictationTranscriber otherwise - neither needs Dictation. Older macOS
@@ -380,17 +544,15 @@ final class AppState: ObservableObject {
                 Task { @MainActor in
                     Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.you.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveYou = ""
-                    self?.lastSpeechAt = Date()
                 }
             }
             youT.onPartial = { [weak self] text in
-                Task { @MainActor in self?.liveYou = text; self?.lastSpeechAt = Date() }
+                Task { @MainActor in self?.liveYou = text }
             }
             othersT.onFinal = { [weak self] text, t in
                 Task { @MainActor in
                     Database.shared.addSegment(meetingId: meetingId, t: t, channel: ChannelTranscriber.Channel.others.rawValue, text: LanguageStore.applyReplacements(text))
                     self?.liveOthers = ""
-                    self?.lastSpeechAt = Date()
                 }
             }
             othersT.onPartial = { [weak self] text in
@@ -398,10 +560,18 @@ final class AppState: ObservableObject {
             }
 
             do {
-                try await sys.start(audioFileURL: audioURL)
+                let key = SymmetricKey(data: rawKey)
+                let writer = try EncryptedPhoneChunks(directory: audioURL.deletingLastPathComponent(), meeting: meetingId, stem: audioURL.deletingPathExtension().lastPathComponent) { plain in
+                    guard let data = try AES.GCM.seal(plain, using: key).combined else { throw EncryptedPhoneChunks.Failure.emptyCiphertext }
+                    return data
+                }
+                try await sys.start(writer: writer)
                 try micCap.start()
             } catch {
                 await sys.stop()
+                Database.shared.setEnded(id: meetingId, at: Date())
+                reloadMeetings()
+                recordingActivity = nil
                 recording = .idle
                 statusLine = "Could not start capture: \(error.localizedDescription)"
                 return
@@ -410,8 +580,20 @@ final class AppState: ObservableObject {
             youT.start(meetingStart: transcriptOrigin)
             othersT.start(meetingStart: transcriptOrigin)
             // Capture: while paused, audio is not fed to transcription.
-            sys.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { othersT.append(buffer) } }
-            micCap.onBuffer = { buffer in if !CapturePauseGate.shared.isPaused { youT.append(buffer) } }
+            sys.onBuffer = { buffer in
+                guard !CapturePauseGate.shared.isPaused else { activity.clearPartialAudio(); return }
+                if let data = buffer.floatChannelData?[0] {
+                    activity.observe(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)), channel: .system, now: ProcessInfo.processInfo.systemUptime)
+                }
+                othersT.append(buffer)
+            }
+            micCap.onBuffer = { buffer in
+                guard !CapturePauseGate.shared.isPaused else { activity.clearPartialAudio(); return }
+                if let data = buffer.floatChannelData?[0] {
+                    activity.observe(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)), channel: .mic, now: ProcessInfo.processInfo.systemUptime)
+                }
+                youT.append(buffer)
+            }
 
             self.systemAudio = sys
             self.mic = micCap
@@ -419,6 +601,7 @@ final class AppState: ObservableObject {
             self.othersTranscriber = othersT
             recording = .recording(meetingId: meetingId, startedAt: startedAt, appName: appName)
             CaptureController.shared.begin(meetingId: meetingId, startedAt: startedAt)
+            startIdleTimer(meetingId: meetingId)
             // Real participant names from Zoom / Meet / Teams (Accessibility API).
             if !SpeakerTagger.trusted { SpeakerTagger.requestAccess() }
             let tagger = SpeakerTagger(start: startedAt)
@@ -447,8 +630,16 @@ final class AppState: ObservableObject {
 
     func stopRecording() {
         guard case let .recording(meetingId, _, _) = recording else { return }
+        if let phoneCapture {
+            finishPhoneRecording(meetingID: meetingId, capture: phoneCapture)
+            return
+        }
+        finishingCapture = true
         recording = .idle
         statusLine = "Finishing up…"
+        idleTimer?.invalidate()
+        idleTimer = nil
+        recordingActivity = nil
         CaptureController.shared.end()
 
         let tagger = speakerTagger
@@ -476,20 +667,55 @@ final class AppState: ObservableObject {
             youT?.stop()
             othersT?.stop()
             Database.shared.endMeeting(id: meetingId)
-            // Seal the recording before anything else touches it. On failure
-            // the vault keeps the plaintext; warn loudly, never drop it.
-            let wavURL = self.currentAudioURL ?? Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-            if !AudioVault.encrypt(at: wavURL) {
-                NSLog("CedarNotes: WARNING recording \(wavURL.lastPathComponent) could not be encrypted; plaintext kept at \(wavURL.path)")
-                statusLine = "WARNING: this recording could not be encrypted. The UNENCRYPTED audio was kept at \(wavURL.path) so you don't lose it. Delete it there or quit and relaunch CedarNotes."
-                reloadMeetings()
-                await postProcess(meetingId: meetingId, tagger: tagger)
-                return
+            let saved = sys?.written
+            if saved?.failed != false || sys?.alignmentReliable != true {
+                skipAutomaticSpeakerSplit.insert(meetingId)
             }
+            if saved?.failed == true {
+                captureNotices[meetingId] = "The recording could not finish writing. Closed audio parts were kept encrypted."
+            } else if saved?.committedParts == 0 {
+                captureNotices[meetingId] = "No system audio was saved. Check that CedarNotes can record system audio."
+            }
+            finishingCapture = false
             reloadMeetings()
             statusLine = ""
             await postProcess(meetingId: meetingId, tagger: tagger)
         }
+    }
+
+    private func finishPhoneRecording(meetingID: Int64, capture: PhoneCapture) {
+        finishingCapture = true
+        recording = .idle
+        phoneCapture = nil
+        idleTimer?.invalidate()
+        idleTimer = nil
+        recordingActivity = nil
+        manualSession = false
+        statusLine = "Saving encrypted speakerphone audio…"
+        Task {
+            let stoppedAt = Date()
+            let result = await capture.stop()
+            CaptureController.shared.end()
+            Database.shared.setEnded(id: meetingID, at: stoppedAt)
+            finishingCapture = false
+            reloadMeetings()
+            guard result.committedParts > 0 else {
+                statusLine = result.failed ? "No speakerphone audio could be saved. Check free disk space and try again." : "No microphone audio was captured."
+                return
+            }
+            let warning = result.failed ? "Part of the recording could not be saved. The completed audio was kept encrypted. " : ""
+            if result.failed { captureNotices[meetingID] = warning }
+            await processPhoneAudio(meetingID: meetingID, statusPrefix: warning)
+        }
+    }
+
+    private func processPhoneAudio(meetingID: Int64, statusPrefix: String = "") async {
+        workingOnMeeting.insert(meetingID)
+        defer { workingOnMeeting.remove(meetingID); reloadMeetings() }
+        let parts = AudioParts.parts(meetingId: meetingID, in: Database.audioDirectory())
+        let transcription = await PhoneMeeting.transcribe(meetingID: meetingID, encryptedParts: parts)
+        if recording == .idle { statusLine = statusPrefix + transcription.message }
+        if transcription.added > 0 { await postProcess(meetingId: meetingID) }
     }
 
     /// Summary + speaker split after a meeting ends.
@@ -503,16 +729,19 @@ final class AppState: ObservableObject {
         // Speaker split (only if the one-time diarization setup was run). The
         // recording is encrypted at rest: the splitter gets a temp plaintext
         // copy that is removed right after.
-        if SpeakerSplitter.isReady(), !resumedMeetings.contains(meetingId) {
-            let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-            if let plainURL = AudioVault.plaintextURL(for: audioURL) {
-                defer { AudioVault.removeTemp(plainURL) }
+        let dedicatedAudio = Database.shared.meetings().first(where: { $0.id == meetingId })
+            .map { RecordedAudioSource.supportsQuotePlayback($0.appName) } ?? false
+        if !dedicatedAudio, SpeakerSplitter.isReady(), !resumedMeetings.contains(meetingId), !skipAutomaticSpeakerSplit.contains(meetingId) {
+            let parts = AudioParts.parts(meetingId: meetingId, in: Database.audioDirectory())
+            if QuoteAudioClock.intactSequence(parts.map(\.lastPathComponent), meetingID: meetingId) {
                 do {
-                    _ = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: plainURL)
-                    reloadMeetings()
-                } catch {
-                    NSLog("CedarNotes: speaker split failed: \(error.localizedDescription)")
-                }
+                    let joined = try await Task.detached(priority: .utility) {
+                        try EncryptedPhoneChunks.joinedWAV(partCount: parts.count) { try AudioVault.phoneWAV(for: parts[$0]) }
+                    }.value
+                    try await AudioVault.withPhoneWAV(joined) { plain in
+                        _ = try await SpeakerSplitter.split(meetingId: meetingId, audioURL: plain)
+                    }
+                } catch { NSLog("CedarNotes: local speaker split failed: \(error.localizedDescription)") }
             }
         }
 
@@ -547,7 +776,7 @@ final class AppState: ObservableObject {
         }
 
         retitleIfGeneric(meetingId: meetingId)
-        FeatureLifecycle.meetingFinished(id: meetingId)
+        FeatureLifecycle.meetingFinished(id: meetingId, allowAutomaticSharing: !dedicatedAudio)
         // People and companies mentioned (on-device NaturalLanguage)
         let title = Database.shared.meetings().first { $0.id == meetingId }?.title ?? ""
         EntityExtractor.refresh(meetingId: meetingId, title: title)
@@ -604,6 +833,11 @@ final class AppState: ObservableObject {
     }
 
     func splitSpeakers(meetingId: Int64) {
+        if let source = Database.shared.meetings().first(where: { $0.id == meetingId })?.appName,
+           RecordedAudioSource.supportsQuotePlayback(source) {
+            speakerTagNotice[meetingId] = "This note keeps its existing speaker labels and edits. Its audio is processed only by the separate on-device workflow."
+            return
+        }
         workingOnMeeting.insert(meetingId)
         Task {
             defer {
@@ -622,7 +856,9 @@ final class AppState: ObservableObject {
         let trimmed = to.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != from else { return }
         Database.shared.relabelSegments(meetingId: meetingId, from: from, to: trimmed)
-        VoiceMemory.enroll(meetingId: meetingId, label: from, name: trimmed)
+        if Database.shared.meetings().first(where: { $0.id == meetingId }) .map({ !RecordedAudioSource.supportsQuotePlayback($0.appName) }) ?? false {
+            VoiceMemory.enroll(meetingId: meetingId, label: from, name: trimmed)
+        }
         reloadMeetings()
     }
 
@@ -643,9 +879,53 @@ final class AppState: ObservableObject {
 
     func deletePermanently(meetingId: Int64) {
         Database.shared.deleteMeeting(id: meetingId)
-        let audioURL = Database.audioDirectory().appendingPathComponent("meeting-\(meetingId).wav")
-        AudioVault.deleteAudio(for: audioURL)
+        for audioURL in AudioParts.parts(meetingId: meetingId, in: Database.audioDirectory()) {
+            AudioVault.deleteAudio(for: audioURL)
+        }
         reloadMeetings()
+    }
+
+    var canBackUpLibrary: Bool {
+        startupLibraryReady && recording == .idle && !finishingCapture && !libraryBackupInProgress && workingOnMeeting.isEmpty
+    }
+    func takeLibraryBackupLock() -> Bool {
+        guard canBackUpLibrary else { return false }
+        libraryBackupInProgress = true
+        return true
+    }
+    func releaseLibraryBackupLock() { libraryBackupInProgress = false }
+
+    func importAudio(_ url: URL) {
+        guard startupLibraryReady, recording == .idle, !finishingCapture, !libraryBackupInProgress else {
+            importStatus = "Finish recording before importing audio."
+            return
+        }
+        guard let key = DatabaseKey.loadOrCreate() else { importStatus = "The encryption key is unavailable. Nothing was imported."; return }
+        let title = url.deletingPathExtension().lastPathComponent
+        let started = Date()
+        guard let id = Database.shared.createAudioMeeting(title: title, source: RecordedAudioSource.imported) else {
+            importStatus = "Could not create a note. Nothing was imported."
+            return
+        }
+        workingOnMeeting.insert(id)
+        importStatus = "Importing and encrypting audio…"
+        Task {
+            do {
+                let duration = try await AudioImport.copy(from: url, meetingID: id, key: key, directory: Database.audioDirectory())
+                Database.shared.setEnded(id: id, at: started.addingTimeInterval(duration))
+                importStatus = "Audio imported and encrypted. Transcribing on-device…"
+                reloadMeetings()
+                selectedMeetingId = id
+                await processPhoneAudio(meetingID: id)
+                importStatus = "Imported audio saved on this Mac."
+            } catch {
+                for part in AudioParts.parts(meetingId: id, in: Database.audioDirectory()) { AudioVault.deleteAudio(for: part) }
+                Database.shared.deleteMeeting(id: id)
+                workingOnMeeting.remove(id)
+                reloadMeetings()
+                importStatus = "Could not import this audio. The original file was not changed."
+            }
+        }
     }
 
     // MARK: - Import (old Granola / Zoom notes)
@@ -743,6 +1023,36 @@ final class AppState: ObservableObject {
         return true
     }
 
+    private func startIdleTimer(meetingId: Int64) {
+        idleTimer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkRecordingActivity(meetingId: meetingId) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleTimer = timer
+    }
+
+    private func checkRecordingActivity(meetingId: Int64) {
+        guard case let .recording(id, _, _) = recording, id == meetingId,
+              let activity = recordingActivity?.snapshot() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if AutoStopPolicy.shouldStopForQuiet(since: activity.lastActivity ?? activity.started, now: now) {
+            stopRecording()
+            return
+        }
+        if phoneCapture?.reportedFailure == true || systemAudio?.diskWriteFailed == true {
+            captureNotices[id] = "Audio writing stopped. Saving any completed encrypted audio."
+            stopRecording()
+            return
+        }
+        if !CapturePauseGate.shared.isPaused,
+           AutoStopPolicy.shouldWarnNoCapture(startedAt: activity.started, heardAudio: activity.lastActivity != nil, now: now, alreadyWarned: noCaptureWarned) {
+            noCaptureWarned = true
+            statusLine = "No audio heard yet. Check your microphone and recording permissions."
+            NSSound.beep()
+        }
+    }
+
     // MARK: - Auto detection
 
     private func startDetector() {
@@ -802,16 +1112,6 @@ final class AppState: ObservableObject {
         case .recording:
             StartPrompt.shared.close()
             declinedThisCall = false
-            // Nobody has said anything for 10 minutes: stop, manual or automatic.
-            if AutoStopPolicy.shouldStopForSilence(lastSpeech: lastSpeechAt, now: Date()) {
-                stopRecording()
-                return
-            }
-            if AutoStopPolicy.shouldWarnNoCapture(startedAt: recordingStartedAt, lastSpeech: lastSpeechAt, now: Date(), alreadyWarned: noCaptureWarned) {
-                noCaptureWarned = true
-                statusLine = "Nothing heard yet. Check the mic and Screen Recording permission, or stop and restart."
-                NSSound.beep()
-            }
             guard !manualSession else { return }
             if detection.active {
                 silenceStreak = 0

@@ -162,8 +162,8 @@ enum Commitments {
         cal.timeZone = TimeZone(identifier: "America/Denver") ?? .current
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 14))!  // Tuesday
         func day(_ m: Int, _ d: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: m, day: d))! }
-        let summary = "ACTION ITEMS\n- [Phil] send the contract by Friday\n- [Sam] share the data room tomorrow\n- review the deck on Dec 20\n- call the broker"
-        let ex = extract(summary: summary, myName: "Phil Williams", now: now, calendar: cal)
+        let summary = "ACTION ITEMS\n- [Alex] send the contract by Friday\n- [Sam] share the data room tomorrow\n- review the deck on Dec 20\n- call the broker"
+        let ex = extract(summary: summary, myName: "Alex Reed", now: now, calendar: cal)
         let mine = Commitment(id: "1|x", meetingId: 1, meetingTitle: "T", text: "send it", owner: "me", due: day(12, 11), created: now)
         var done = mine; done.id = "1|y"; done.done = true
         var theirs = mine; theirs.id = "1|z"; theirs.owner = "Sam"
@@ -225,6 +225,18 @@ struct CommitmentsRouteView: View {
         return f.string(from: d)
     }
 
+    private func otherSources(for item: Commitment) -> [Commitment] {
+        let id = DealTimeline.commitmentKey(text: item.text, owner: item.owner)
+        let deals = Set(LibraryStore.folders().filter { $0.name.hasPrefix("Deal: ") }.map(\.id))
+        let contexts = LibraryStore.folderIds(of: item.meetingId).intersection(deals)
+        guard !id.isEmpty, !contexts.isEmpty else { return [] }
+        return items.filter { other in
+            other.meetingId != item.meetingId && !other.dismissed &&
+            !LibraryStore.folderIds(of: other.meetingId).isDisjoint(with: contexts) &&
+            DealTimeline.commitmentKey(text: other.text, owner: other.owner) == id
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -248,6 +260,11 @@ struct CommitmentsRouteView: View {
                             Text(dueText(c.due)).foregroundStyle((c.due ?? .distantFuture) < Calendar.current.startOfDay(for: Date()) && !c.done ? .red : .secondary)
                             Text("from \(c.meetingTitle)").foregroundStyle(.secondary)
                         }.font(.caption)
+                        let repeats = otherSources(for: c)
+                        if !repeats.isEmpty {
+                            Text("Also noted in " + repeats.map(\.meetingTitle).joined(separator: ", "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Menu {

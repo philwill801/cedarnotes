@@ -9,25 +9,92 @@ enum DatabaseKey {
     private static let service = "com.cedarbench.cedarnotes.dbkey"
     private static let account = "database"
 
-    /// The raw 32-byte key, or nil when the Keychain refuses.
+    private static let sessionLock = NSLock()
+    private static var verifiedSessionKey: [UInt8]?
+
+    static func cacheVerifiedSessionKey(_ key: [UInt8]) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        verifiedSessionKey = key
+    }
+
+    private static func sessionKey() -> [UInt8]? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return verifiedSessionKey
+    }
+
+    /// Stay in the existing macOS file-based Keychain namespace. Do not pass
+    /// a data-protection selector or access group on the first upgrade.
+    private static func itemQuery() -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    private static func lookup() -> LibraryKeyResolution.Lookup {
+        var query = itemQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        var result: CFTypeRef?
+        LaunchLog.log("library key: lookup entered")
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        LaunchLog.log("library key: lookup returned status \(status)")
+        if status == errSecItemNotFound { return .missing }
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8),
+              let key = fromHex(value), key.count == 32 else { return .unavailable }
+        return .valid(key)
+    }
+
+    private static func addOnly(_ key: [UInt8]) -> LibraryKeyResolution.Insert {
+        var item = itemQuery()
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        item[kSecValueData as String] = Data(toHex(key).utf8)
+        LaunchLog.log("library key: add entered")
+        let status = SecItemAdd(item as CFDictionary, nil)
+        LaunchLog.log("library key: add returned status \(status)")
+        if status == errSecSuccess { return .added }
+        if status == errSecDuplicateItem { return .duplicate }
+        return .failed
+    }
+
+    /// Explicit app recovery can ask macOS for the original item, without the
+    /// new-library creation policy, secret input, or changes to the item.
+    static func readOriginalForRecovery() -> [UInt8]? {
+        LibraryKeyResolution.existing(lookup())
+    }
+
+    /// Return no key if lookup was denied, corrupt, or inconclusive. A new key
+    /// is allowed only for a verified fresh or legacy plaintext database.
     static func loadOrCreate() -> [UInt8]? {
-        LaunchLog.log("database key: load")
-        if let hex = KeychainStore.load(account: account, service: service),
-           let key = fromHex(hex), key.count == 32 {
-            LaunchLog.log("database key: loaded existing")
-            return key
-        }
-        var key = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, key.count, &key) == errSecSuccess else {
-            LaunchLog.log("database key: could not generate")
-            return nil
-        }
-        guard KeychainStore.save(toHex(key), account: account, service: service, thisDeviceOnly: true) else {
-            LaunchLog.log("database key: could not store in the Keychain")
-            return nil
-        }
-        LaunchLog.log("database key: created and stored")
-        return key
+        if let key = sessionKey() { return key }
+        guard case .absent = LibraryRecovery.configuration(in: Database.storageDirectory()) else { return nil }
+        return LibraryKeyResolution.resolve(lookup: lookup,
+            mayCreate: Database.canCreateLibraryKey,
+            generate: {
+                var key = [UInt8](repeating: 0, count: 32)
+                return SecRandomCopyBytes(kSecRandomDefault, key.count, &key) == errSecSuccess ? key : nil
+            }, insert: addOnly)
+    }
+
+    static func addRestoreKeyIfAbsent(_ key: [UInt8]) -> Bool {
+        guard key.count == 32 else { return false }
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: Data(toHex(key).utf8),
+        ]
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func removeRestoreKeyIfEqual(_ key: [UInt8]) -> Bool {
+        guard KeychainStore.load(account: account, service: service) == toHex(key) else { return false }
+        return KeychainStore.delete(account: account, service: service)
     }
 
     /// "x'<hex>'" literal form for SQLCipher's sqlcipher_export ATTACH syntax.

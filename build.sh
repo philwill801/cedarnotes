@@ -46,7 +46,7 @@ fi
 
 # Re-sign after all resources are in place so the icon is covered.
 echo "==> Signing (ad-hoc, for this Mac only)"
-codesign --force --deep --sign - "$APP"
+codesign --force --deep --sign - -r='designated => identifier "com.cedarnotes.app"' "$APP"
 
 echo ""
 echo "Done. Next:"

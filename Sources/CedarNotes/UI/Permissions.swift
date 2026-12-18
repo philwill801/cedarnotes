@@ -6,11 +6,14 @@ import ScreenCaptureKit
 import ApplicationServices
 import CoreGraphics
 
-/// Checks that the four permissions CedarNotes needs actually WORK, not just that
-/// a switch shows as on. After an unsigned update macOS can show a stale "on"
-/// entry that no longer applies, so each check also exercises the real API.
+/// Separate the current process’s macOS grant from device or service readiness.
+/// Settings can show a grant that has not taken effect for this process.
 struct PermissionItem: Identifiable, Equatable {
-    enum Status: Equatable { case working, notAsked, denied, stale }
+    enum Status: Equatable {
+        case working, notAsked, denied, unrecognized, unavailable
+        var needsGrant: Bool { self == .notAsked || self == .denied || self == .unrecognized }
+        var canResetGrant: Bool { self == .unrecognized }
+    }
     let id: String          // screen, mic, speech, access
     let name: String
     let why: String
@@ -39,6 +42,13 @@ enum PermissionCheck {
         ids.compactMap { tccServices[$0] }.map { ["reset", $0, bundleId] }
     }
 
+    /// A failed ScreenCaptureKit probe with a valid preflight grant is a
+    /// readiness failure, not proof of an invalid privacy grant.
+    static func screenStatus(granted: Bool, shareableDisplay: Bool) -> PermissionItem.Status {
+        if !granted { return .unrecognized }
+        return shareableDisplay ? .working : .unavailable
+    }
+
     static func run() async -> [PermissionItem] {
         var items: [PermissionItem] = []
 
@@ -46,15 +56,21 @@ enum PermissionCheck {
         var screen = PermissionItem(id: "screen", name: "Screen & System Audio Recording",
                                     why: "Hears the other people on the call.", status: .working,
                                     detail: "Working", settingsURL: pane["screen"]!)
-        if !CGPreflightScreenCaptureAccess() {
-            screen.status = .notAsked
-            screen.detail = "Not allowed yet."
-        } else {
-            do { _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) }
-            catch {
-                screen.status = .stale
-                screen.detail = "Shows as on, but macOS refuses audio capture. Reset and re-allow."
+        let screenGrant = CGPreflightScreenCaptureAccess()
+        var displayAvailable = false
+        if screenGrant {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                displayAvailable = !content.displays.isEmpty
+            } catch {
+                NSLog("CedarNotes: screen readiness probe failed: \(error.localizedDescription)")
             }
+        }
+        screen.status = screenStatus(granted: screenGrant, shareableDisplay: displayAvailable)
+        if screen.status == .unrecognized {
+            screen.detail = "macOS hasn’t made this grant available to CedarNotes. If it’s already on in Settings, quit and reopen CedarNotes after any active recording."
+        } else if screen.status == .unavailable {
+            screen.detail = "Allowed, but ScreenCaptureKit couldn’t find a shareable display. Check again in an unlocked desktop session."
         }
         items.append(screen)
 
@@ -66,7 +82,7 @@ enum PermissionCheck {
             let engine = AVAudioEngine()
             let f = engine.inputNode.outputFormat(forBus: 0)
             if f.sampleRate <= 0 || f.channelCount == 0 {
-                mic.status = .stale
+                mic.status = .unavailable
                 mic.detail = "Allowed, but no microphone input is available. Check your input device in System Settings > Sound."
             }
         case .notDetermined: mic.status = .notAsked; mic.detail = "Not allowed yet."
@@ -79,10 +95,12 @@ enum PermissionCheck {
                                     status: .working, detail: "Working", settingsURL: pane["speech"]!)
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized:
-            let r = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-            if r == nil || r?.isAvailable == false {
-                speech.status = .stale
-                speech.detail = "Allowed, but the speech engine is not ready. It may still be downloading; try again in a minute."
+            if #unavailable(macOS 26.0) {
+                let r = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+                if r == nil || r?.isAvailable == false {
+                    speech.status = .unavailable
+                    speech.detail = "Allowed, but the speech engine is not ready. Try checking again in a minute."
+                }
             }
         case .notDetermined: speech.status = .notAsked; speech.detail = "Not allowed yet."
         default: speech.status = .denied; speech.detail = "Turned off in System Settings."
@@ -93,16 +111,16 @@ enum PermissionCheck {
         var access = PermissionItem(id: "access", name: "Accessibility", why: "Reads speaker names from the call window.",
                                     status: .working, detail: "Working", settingsURL: pane["access"]!)
         if !AXIsProcessTrusted() {
-            access.status = .notAsked
-            access.detail = "Not allowed yet."
+            access.status = .unrecognized
+            access.detail = "macOS hasn’t made this grant available. Optional: it helps label speakers in supported call apps."
         } else {
-            // A real call: stale grants return apiDisabled / cannotComplete.
+            // Check service readiness independently of the grant.
             var focused: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),
                                                     kAXFocusedApplicationAttribute as CFString, &focused)
             if err == .apiDisabled || err == .notImplemented {
-                access.status = .stale
-                access.detail = "Shows as on, but macOS is not honoring it. Reset and re-allow."
+                access.status = .unavailable
+                access.detail = "Allowed, but the accessibility service is unavailable. This does not prevent recording."
             }
         }
         items.append(access)
@@ -111,9 +129,9 @@ enum PermissionCheck {
 
     /// Ask macOS for whatever has not been asked yet (shows the system prompts).
     @MainActor static func requestMissing(_ items: [PermissionItem]) async {
-        for it in items where it.status == .notAsked {
+        for it in items where it.status == .notAsked || it.status == .unrecognized {
             switch it.id {
-            case "screen": _ = CGRequestScreenCaptureAccess(); _ = await SystemAudioCapture.requestPermission()
+            case "screen": _ = CGRequestScreenCaptureAccess()
             case "mic": _ = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in AVCaptureDevice.requestAccess(for: .audio) { c.resume(returning: $0) } }
             case "speech": _ = await ChannelTranscriber.requestAuthorization()
             case "access": _ = SpeakerTagger.requestAccess()
@@ -122,16 +140,17 @@ enum PermissionCheck {
         }
     }
 
-    /// Clear the stuck entries with tccutil, then ask again.
-    static func reset(_ ids: [String]) {
-        for args in resetArguments(ids) {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-            p.arguments = args
-            try? p.run()
-            p.waitUntilExit()
-        }
+    /// Only called after explicit confirmation for the one selected grant.
+    static func reset(_ id: String) -> Bool {
+        guard let args = resetArguments([id]).first else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        p.arguments = args
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
+
 }
 
 @MainActor
@@ -140,8 +159,10 @@ final class PermissionModel: ObservableObject {
     @Published var items: [PermissionItem] = []
     @Published var checking = false
     @Published var checkedOnce = false
-    var problems: [PermissionItem] { items.filter { !$0.ok } }
-    var allGood: Bool { checkedOnce && problems.isEmpty }
+    @Published var resetMessage: String?
+    var needsGrant: [PermissionItem] { items.filter { $0.status.needsGrant } }
+    var unavailable: [PermissionItem] { items.filter { $0.status == .unavailable } }
+    var allGood: Bool { checkedOnce && items.allSatisfy(\.ok) }
 
     private var watcher: Timer?
 
@@ -152,7 +173,7 @@ final class PermissionModel: ObservableObject {
         guard watcher == nil else { return }
         watcher = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.checking, self.checkedOnce, !self.problems.isEmpty else { return }
+                guard let self, !self.checking, self.checkedOnce, !self.allGood else { return }
                 self.refresh()
             }
         }
@@ -170,29 +191,48 @@ final class PermissionModel: ObservableObject {
         }
     }
 
-    /// One click: ask for what is missing; reset stuck/denied entries; re-ask.
-    func fixAll() {
-        guard !checking else { return }
+    func request(_ id: String) {
+        guard !checking, AppState.shared.recording == .idle else { return }
         checking = true
         Task {
             let current = await PermissionCheck.run()
-            let stuck = current.filter { $0.status == .stale || $0.status == .denied }.map { $0.id }
-            if !stuck.isEmpty { PermissionCheck.reset(stuck) }
-            let after = await PermissionCheck.run()
-            await PermissionCheck.requestMissing(after)
+            if AppState.shared.recording == .idle {
+                await PermissionCheck.requestMissing(current.filter { $0.id == id })
+            }
             items = await PermissionCheck.run()
             checking = false
             checkedOnce = true
         }
     }
+
+    func reset(_ id: String) {
+        guard !checking, AppState.shared.recording == .idle else { return }
+        checking = true
+        resetMessage = nil
+        Task {
+            let current = await PermissionCheck.run()
+            if AppState.shared.recording == .idle,
+               let item = current.first(where: { $0.id == id }), item.status.canResetGrant {
+                resetMessage = PermissionCheck.reset(id)
+                    ? "Cleared \(item.name) only. Quit and reopen CedarNotes, then grant access in System Settings."
+                    : "macOS couldn’t clear \(item.name). No other permission was changed."
+            }
+            items = await PermissionCheck.run()
+            checking = false
+            checkedOnce = true
+        }
+    }
+
 }
 
 struct PermissionsView: View {
     @ObservedObject var model = PermissionModel.shared
+    @ObservedObject private var state = AppState.shared
+    @State private var resetItem: PermissionItem?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Ready to record?").font(.title3.bold())
-            Text("Each check below uses the real thing, not just the switch in System Settings.")
+            Text("Permission and device readiness are checked separately. Accessibility is optional for recording.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(model.items) { it in
                 HStack(alignment: .top, spacing: 10) {
@@ -203,9 +243,19 @@ struct PermissionsView: View {
                         Text(it.ok ? it.why : it.detail).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !it.ok {
-                        Button("Open Settings") {
-                            if let u = URL(string: it.settingsURL) { NSWorkspace.shared.open(u) }
+                    if it.status.needsGrant {
+                        VStack(alignment: .trailing, spacing: 5) {
+                            Button("Open Settings") {
+                                if let u = URL(string: it.settingsURL) { NSWorkspace.shared.open(u) }
+                            }
+                            if it.status != .denied {
+                                Button("Request Access") { model.request(it.id) }
+                                    .disabled(model.checking || state.recording != .idle)
+                            }
+                            if it.status.canResetGrant {
+                                Button("Reset…") { resetItem = it }
+                                    .disabled(model.checking || state.recording != .idle)
+                            }
                         }.controlSize(.small)
                     }
                 }
@@ -215,21 +265,23 @@ struct PermissionsView: View {
             HStack {
                 Button("Check again") { model.refresh() }.disabled(model.checking)
                 Spacer()
-                if !model.problems.isEmpty {
-                    Button("Fix everything") { model.fixAll() }
-                        .buttonStyle(.borderedProminent).tint(CedarTheme.accent).disabled(model.checking)
-                }
             }
-            if !model.problems.isEmpty {
-                Text("Fix everything clears the stuck entries and asks macOS again. Click Allow on each prompt. If Screen Recording asks you to reopen CedarNotes, choose Later, then press Check again.")
-                    .font(.caption2).foregroundStyle(.secondary)
-            } else if model.allGood {
-                Text("All four work. You are set to record.").font(.caption).foregroundStyle(.green)
+            if let message = model.resetMessage {
+                Text(message).font(.caption2).foregroundStyle(.secondary)
+            }
+            if model.allGood {
+                Text("All four checks passed.").font(.caption).foregroundStyle(.green)
             }
         }
         .padding(18)
         .frame(width: 440)
         .onAppear { model.refresh() }
+        .alert(item: $resetItem) { item in
+            Alert(title: Text("Reset \(item.name)?"),
+                  message: Text("Try quitting and reopening first if the switch is already on. A reset clears only this grant. macOS will need your approval again."),
+                  primaryButton: .destructive(Text("Reset This Permission")) { model.reset(item.id) },
+                  secondaryButton: .cancel())
+        }
     }
 }
 
@@ -240,20 +292,15 @@ struct PermissionStrip: View {
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: model.problems.isEmpty ? "checkmark.shield" : "exclamationmark.shield.fill")
-                    .foregroundStyle(model.problems.isEmpty ? Color.secondary : Color.orange)
-                Text(model.problems.isEmpty
-                     ? (model.checkedOnce ? "Permissions OK" : "Check permissions")
-                     : "\(model.problems.count) permission\(model.problems.count == 1 ? "" : "s") need fixing")
+                let attention = !model.needsGrant.isEmpty || !model.unavailable.isEmpty
+                Image(systemName: attention ? "exclamationmark.shield.fill" : "checkmark.shield")
+                    .foregroundStyle(attention ? Color.orange : Color.secondary)
+                Text(!model.needsGrant.isEmpty ? "Review permissions"
+                     : !model.unavailable.isEmpty ? "Check recording readiness"
+                     : model.checkedOnce ? "Permissions OK" : "Check permissions")
                     .font(.caption)
-                    .foregroundStyle(model.problems.isEmpty ? Color.secondary : Color.orange)
+                    .foregroundStyle(attention ? Color.orange : Color.secondary)
                 Spacer()
-                if !model.problems.isEmpty {
-                    Text("Fix").font(.caption.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.orange))
-                        .onTapGesture { model.fixAll() }
-                }
             }
         }
         .buttonStyle(.plain)

@@ -240,7 +240,7 @@ struct AboutMeView: View {
                         .textFieldStyle(.roundedBorder)
                 }
                 LabeledContent("Company") {
-                    TextField("e.g. CedarBench Partners", text: $profile.company)
+                    TextField("e.g. Example Partners", text: $profile.company)
                         .textFieldStyle(.roundedBorder)
                 }
                 VStack(alignment: .leading, spacing: 4) {

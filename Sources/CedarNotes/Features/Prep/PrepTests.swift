@@ -102,9 +102,9 @@ enum PrepTests {
         do {
             let ev = ICS.parse(ics([
                 "BEGIN:VEVENT", "UID:at", "SUMMARY:Intro", "DTSTART:20260105T160000Z", "DTEND:20260105T170000Z",
-                "ATTENDEE;CN=Jane Doe:mailto:Jane@Acme.com", "ATTENDEE;CUTYPE=ROOM;CN=Room 4:mailto:room4@acme.com", "END:VEVENT",
+                "ATTENDEE;CN=Jane Doe:mailto:Jane@Acme.example", "ATTENDEE;CUTYPE=ROOM;CN=Room 4:mailto:room4@acme.example", "END:VEVENT",
             ]))
-            r.append(("Attendees parse and rooms are skipped", ev.first?.attendees == [PrepPerson(name: "Jane Doe", email: "jane@acme.com")]))
+            r.append(("Attendees parse and rooms are skipped", ev.first?.attendees == [PrepPerson(name: "Jane Doe", email: "jane@acme.example")]))
         }
 
         // Action items
@@ -116,9 +116,9 @@ enum PrepTests {
         do {
             let now = iso("2026-03-10T12:00:00Z")
             let event = UnifiedEvent(id: "e", source: "ICS", title: "Acme kickoff", start: now.addingTimeInterval(3600), end: now.addingTimeInterval(7200), allDay: false, joinURL: nil,
-                                     attendees: [PrepPerson(name: "Jane Doe", email: "jane@acme.com")], notes: "Goals for Q2\nJoin https://zoom.us/j/1\nBudget review", location: "")
+                                     attendees: [PrepPerson(name: "Jane Doe", email: "jane@acme.example")], notes: "Goals for Q2\nJoin https://zoom.us/j/1\nBudget review", location: "")
             let past = [
-                PrepPastMeeting(id: 1, title: "Acme intro call", date: iso("2026-02-01T12:00:00Z"), people: ["Jane Doe", "Phil Williams"], orgs: ["Acme"], summary: summary),
+                PrepPastMeeting(id: 1, title: "Acme intro call", date: iso("2026-02-01T12:00:00Z"), people: ["Jane Doe", "Alex Reed"], orgs: ["Acme"], summary: summary),
                 PrepPastMeeting(id: 2, title: "Dentist", date: iso("2026-02-02T12:00:00Z"), people: ["Dr Smith"], orgs: [], summary: "- [ ] floss"),
                 PrepPastMeeting(id: 3, title: "Acme future", date: iso("2026-04-01T12:00:00Z"), people: ["Jane Doe"], orgs: ["Acme"], summary: "- [ ] never"),
             ]
@@ -135,16 +135,16 @@ enum PrepTests {
 
         // Follow-up
         do {
-            let jane = PrepPerson(name: "Jane Doe", email: "jane@acme.com")
-            let bob = PrepPerson(name: "Bob Stone", email: "bob@acme.com")
-            let me = PrepPerson(name: "Phil", email: "phil@cedarbench.com")
-            let guests = PrepLogic.outsideGuests([jane, bob, me], myDomains: ["cedarbench.com"])
+            let jane = PrepPerson(name: "Jane Doe", email: "jane@acme.example")
+            let bob = PrepPerson(name: "Bob Stone", email: "bob@acme.example")
+            let me = PrepPerson(name: "Alex", email: "alex@example.org")
+            let guests = PrepLogic.outsideGuests([jane, bob, me], myDomains: ["example.org"])
             r.append(("Outside guests exclude my domain", guests == [jane, bob]))
-            let d = PrepLogic.followUpDraft(meetingTitle: "Acme kickoff", date: iso("2026-03-10T12:00:00Z"), guests: guests, allAttendees: [jane, bob, me], summary: summary, myName: "Phil")
-            r.append(("Follow-up draft addresses guests and lists action items", d.to == ["jane@acme.com", "bob@acme.com"] && d.body.hasPrefix("Hi Jane and Bob,") && d.body.contains("Book demo") && d.body.contains("Send pricing to Jane") && d.subject == "Follow-up: Acme kickoff"))
+            let d = PrepLogic.followUpDraft(meetingTitle: "Acme kickoff", date: iso("2026-03-10T12:00:00Z"), guests: guests, allAttendees: [jane, bob, me], summary: summary, myName: "Alex")
+            r.append(("Follow-up draft addresses guests and lists action items", d.to == ["jane@acme.example", "bob@acme.example"] && d.body.hasPrefix("Hi Jane and Bob,") && d.body.contains("Book demo") && d.body.contains("Send pricing to Jane") && d.subject == "Follow-up: Acme kickoff"))
             r.append(("Follow-up recap leaves out the action item section bullets", !d.body.components(separatedBy: "Action items").first!.contains("Send pricing")))
-            let url = PrepLogic.mailtoURL(to: ["a@b.com"], subject: "A&B", body: "Line1\nLine2")
-            r.append(("mailto URL encodes subject and body", url?.absoluteString.contains("subject=A%26B") == true && url?.absoluteString.hasPrefix("mailto:a@b.com?") == true && url?.absoluteString.contains("%0A") == true))
+            let url = PrepLogic.mailtoURL(to: ["a@b.example"], subject: "A&B", body: "Line1\nLine2")
+            r.append(("mailto URL encodes subject and body", url?.absoluteString.contains("subject=A%26B") == true && url?.absoluteString.hasPrefix("mailto:a@b.example?") == true && url?.absoluteString.contains("%0A") == true))
             let people = [jane, PrepPerson(name: "No Email", email: "")]
             r.append(("Attendee encode and decode round trip", PrepLogic.decodePeople(PrepLogic.encodePeople(people)) == people))
         }
@@ -163,9 +163,9 @@ enum PrepTests {
         do {
             let t = iso("2026-03-10T12:00:00Z")
             let a = UnifiedEvent(id: "1", source: "Google", title: "Sync", start: t, end: t.addingTimeInterval(1800), allDay: false, joinURL: nil, attendees: [PrepPerson(name: "Jane", email: "")], notes: "", location: "")
-            let b = UnifiedEvent(id: "2", source: "Calendar", title: "sync ", start: t, end: t.addingTimeInterval(1800), allDay: false, joinURL: URL(string: "https://meet.google.com/abc"), attendees: [PrepPerson(name: "Jane", email: "jane@x.com")], notes: "", location: "")
+            let b = UnifiedEvent(id: "2", source: "Calendar", title: "sync ", start: t, end: t.addingTimeInterval(1800), allDay: false, joinURL: URL(string: "https://meet.google.com/abc"), attendees: [PrepPerson(name: "Jane", email: "jane@outside.example")], notes: "", location: "")
             let m = PrepLogic.merge([[a], [b]])
-            r.append(("Merge dedupes the same meeting and keeps join link and emails", m.count == 1 && m[0].joinURL != nil && m[0].attendees.first?.email == "jane@x.com"))
+            r.append(("Merge dedupes the same meeting and keeps join link and emails", m.count == 1 && m[0].joinURL != nil && m[0].attendees.first?.email == "jane@outside.example"))
         }
         return r
     }

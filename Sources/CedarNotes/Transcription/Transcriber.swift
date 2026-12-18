@@ -24,7 +24,7 @@ final class ChannelTranscriber {
     var onError: (String) -> Void = { _ in }
     /// Terminal recognition failure the user must act on: on-device recognition
     /// cannot run on this machine (Siri/Dictation disabled). CedarNotes is strict
-    /// on-device by design (Phil's decision): no server fallback exists. Called
+    /// on-device by design (Alex's decision): no server fallback exists. Called
     /// once, then this channel stops listening.
     var onFatalError: (String) -> Void = { _ in }
     /// Progress worth showing in the window. Unused by this engine.
@@ -58,7 +58,7 @@ final class ChannelTranscriber {
             return
         }
         self.recognizer = recognizer
-        // Strict on-device by design (Phil's decision): never fall back to Apple's
+        // Strict on-device by design (Alex's decision): never fall back to Apple's
         // servers. If on-device recognition cannot run, say so loudly instead of
         // silently producing nothing (or worse, transcribing off-device).
         guard recognizer.supportsOnDeviceRecognition else {

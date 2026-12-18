@@ -11,16 +11,24 @@ enum OfflineTranscriber {
         case unavailable(String)
     }
 
-    static func transcribe(meetingId: Int64, audioURL: URL) async -> Outcome {
+    static let noSpeechMessage = "Nothing was transcribed from the audio."
+
+    struct Row {
+        let text: String
+        let t: TimeInterval
+        let end: TimeInterval?
+    }
+
+    static func transcribe(meetingId: Int64, audioURL: URL, onRow: ((Row) -> Void)? = nil) async -> Outcome {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             return .unavailable("No audio file found for this meeting.")
         }
         // Preferred engine on macOS 26+: SpeechAnalyzer's own on-device model,
-        // which does NOT need the Dictation setting (Phil's requirement,
+        // which does NOT need the Dictation setting (Alex's requirement,
         // 2026-12-02). nil means the engine cannot run here at all; only then
         // fall through to the classic recognizer (which does need Dictation).
         if #available(macOS 26.0, *) {
-            if let outcome = await transcribeWithSpeechAnalyzer(meetingId: meetingId, audioURL: audioURL) {
+            if let outcome = await transcribeWithSpeechAnalyzer(meetingId: meetingId, audioURL: audioURL, onRow: onRow) {
                 return outcome
             }
             NSLog("CedarNotes: SpeechAnalyzer unavailable for saved-audio transcribe; trying classic recognizer")
@@ -47,7 +55,7 @@ enum OfflineTranscriber {
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = false
-        // Strict on-device by design (Phil's decision): never Apple servers.
+        // Strict on-device by design (Alex's decision): never Apple servers.
         request.requiresOnDeviceRecognition = true
         if #available(macOS 13, *) { request.addsPunctuation = true }
 
@@ -119,10 +127,13 @@ enum OfflineTranscriber {
         }
         let pieces = chunk(allWords)
         for piece in pieces {
-            Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: LanguageStore.applyReplacements(piece.text))
+            let text = LanguageStore.applyReplacements(piece.text)
+            // Classic Speech can stamp by processing time on some hardware.
+            if let onRow { onRow(Row(text: text, t: piece.t, end: nil)) }
+            else { Database.shared.addSegment(meetingId: meetingId, t: piece.t, channel: "Others", text: text) }
         }
         return pieces.isEmpty
-            ? .unavailable("Nothing was transcribed from the audio.")
+            ? .unavailable(noSpeechMessage)
             : .segmentsAdded(pieces.count)
     }
 
@@ -133,7 +144,7 @@ enum OfflineTranscriber {
     /// supports it, the dictation-model module otherwise. Returns nil only when
     /// no SpeechAnalyzer module can run here at all.
     @available(macOS 26.0, *)
-    static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL) async -> Outcome? {
+    static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL, onRow: ((Row) -> Void)? = nil) async -> Outcome? {
         let prepared: (AnalyzerModule, Bool)
         do {
             prepared = try await AnalyzerModule.prepare(live: false)
@@ -165,24 +176,27 @@ enum OfflineTranscriber {
         }
         let collected = await rows
         for row in collected {
-            Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: LanguageStore.applyReplacements(row.text))
+            let text = LanguageStore.applyReplacements(row.text)
+            if let onRow { onRow(Row(text: text, t: row.t, end: row.end)) }
+            else { Database.shared.addSegment(meetingId: meetingId, t: row.t, channel: "Others", text: text) }
         }
         return collected.isEmpty
-            ? .unavailable("Nothing was transcribed from the audio.")
+            ? .unavailable(noSpeechMessage)
             : .segmentsAdded(collected.count)
     }
 
     /// Collect finalized, timestamped utterance rows from whichever module ran.
     /// Consumption must start before the analyzer starts (results stream live).
     @available(macOS 26.0, *)
-    private static func collectRows(_ module: AnalyzerModule) async -> [(text: String, t: TimeInterval)] {
-        func row(_ raw: AttributedString, _ range: CMTimeRange) -> (String, TimeInterval)? {
+    private static func collectRows(_ module: AnalyzerModule) async -> [Row] {
+        func row(_ raw: AttributedString, _ range: CMTimeRange) -> Row? {
             let text = String(raw.characters).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             let s = CMTimeGetSeconds(range.start)
-            return (text, s.isFinite && s >= 0 ? s : 0)
+            let e = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
+            return Row(text: text, t: s.isFinite && s >= 0 ? s : 0, end: s.isFinite && s >= 0 && e.isFinite && e > s ? e : nil)
         }
-        var rows: [(text: String, t: TimeInterval)] = []
+        var rows: [Row] = []
         switch module {
         case .transcriber(let t, _):
             do {
@@ -228,8 +242,8 @@ enum OfflineTranscriber {
     /// for the classic recognizer: a new row on a pause over 1.2s, once a row
     /// spans more than 8 seconds of audio, or once it passes ~400 characters.
     @available(macOS 26.0, *)
-    private static func chunkTimedWords(_ words: [(start: TimeInterval, end: TimeInterval, text: String)]) -> [(text: String, t: TimeInterval)] {
-        var rows: [(text: String, t: TimeInterval)] = []
+    private static func chunkTimedWords(_ words: [(start: TimeInterval, end: TimeInterval, text: String)]) -> [Row] {
+        var rows: [Row] = []
         var current = ""
         var currentStart: TimeInterval = 0
         var lastEnd: TimeInterval = 0
@@ -239,7 +253,7 @@ enum OfflineTranscriber {
                 current = word
                 currentStart = w.start
             } else if w.start - lastEnd > 1.2 || w.start - currentStart > 8.0 || current.count > 400 {
-                rows.append((current.trimmingCharacters(in: .whitespacesAndNewlines), currentStart))
+                rows.append(Row(text: current.trimmingCharacters(in: .whitespacesAndNewlines), t: currentStart, end: lastEnd))
                 current = word
                 currentStart = w.start
             } else {
@@ -249,12 +263,12 @@ enum OfflineTranscriber {
             lastEnd = w.end
         }
         let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { rows.append((tail, currentStart)) }
+        if !tail.isEmpty { rows.append(Row(text: tail, t: currentStart, end: lastEnd)) }
         return rows
     }
 #else
     @available(macOS 26.0, *)
-    static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL) async -> Outcome? {
+    static func transcribeWithSpeechAnalyzer(meetingId: Int64, audioURL: URL, onRow: ((Row) -> Void)? = nil) async -> Outcome? {
         // Pre-Xcode-26 toolchain: no SpeechAnalyzer SDK types; engine absent.
         nil
     }

@@ -43,26 +43,63 @@ enum AudioParts {
 final class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var playing: URL?
     private var player: AVAudioPlayer?
-    private var temp: URL?
+    private var quoteTask: Task<Void, Never>?
 
     func toggle(_ wav: URL) {
         if playing == wav { stop(); return }
         stop()
-        guard let plain = AudioVault.plaintextURL(for: wav), let p = try? AVAudioPlayer(contentsOf: plain) else { return }
-        if plain != wav { temp = plain }
+        let p: AVAudioPlayer
+        if let encrypted = try? AudioVault.phoneWAV(for: wav), let fromMemory = try? AVAudioPlayer(data: encrypted) {
+            p = fromMemory
+        } else {
+            guard FileManager.default.fileExists(atPath: wav.path),
+                  !FileManager.default.fileExists(atPath: AudioVault.encryptedURL(for: wav).path),
+                  let legacy = try? AVAudioPlayer(contentsOf: wav) else { return }
+            p = legacy
+        }
         p.delegate = self
         p.play()
         player = p
         playing = wav
     }
 
+    /// Revalidate every authenticated part before deriving a cross-part offset.
+    /// Do not jump to the wrong line if audio is missing or unreadable.
+    func playAt(meetingID: Int64, seconds: TimeInterval) {
+        stop()
+        quoteTask = Task {
+            let parts = AudioParts.parts(meetingId: meetingID, in: Database.audioDirectory())
+            let result = await Task.detached(priority: .utility) { () -> (URL, Data, TimeInterval)? in
+                guard QuoteAudioClock.intactSequence(parts.map(\.lastPathComponent), meetingID: meetingID) else { return nil }
+                var durations: [TimeInterval] = []
+                for part in parts {
+                    guard let frames = try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: part)) else { return nil }
+                    durations.append(Double(frames) / 16000)
+                }
+                guard let location = QuoteAudioClock.part(seconds: seconds, lengths: durations),
+                      let data = try? AudioVault.phoneWAV(for: parts[location.index]) else { return nil }
+                return (parts[location.index], data, location.offset)
+            }.value
+            guard !Task.isCancelled, let (path, data, offset) = result,
+                  let p = try? AVAudioPlayer(data: data), offset < p.duration else { return }
+            p.delegate = self
+            p.currentTime = offset
+            player = p
+            playing = path
+            p.play()
+        }
+    }
+
     func stop() {
+        quoteTask?.cancel(); quoteTask = nil
         player?.stop(); player = nil; playing = nil
-        if let t = temp { AudioVault.removeTemp(t); temp = nil }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.stop() }
+        let finished = ObjectIdentifier(player)
+        Task { @MainActor in
+            if let current = self.player, ObjectIdentifier(current) == finished { self.stop() }
+        }
     }
 
     func export(_ wav: URL) {

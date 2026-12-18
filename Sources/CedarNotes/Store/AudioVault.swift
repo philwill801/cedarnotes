@@ -71,6 +71,27 @@ enum AudioVault {
         }
     }
 
+    static func phoneWAV(for wavURL: URL) throws -> Data {
+        guard let key = keyProvider() else { throw CocoaError(.fileReadNoPermission) }
+        let combined = try Data(contentsOf: encryptedURL(for: wavURL))
+        return try AES.GCM.open(AES.GCM.SealedBox(combined: combined), using: SymmetricKey(data: key))
+    }
+
+    /// Never read a plaintext sibling in the library. The temporary pathname
+    /// is private to the local process account and removed after the consumer.
+    static func withPhonePlaintext<T>(for wavURL: URL, body: (URL) async throws -> T) async throws -> T {
+        try await withPhoneWAV(try phoneWAV(for: wavURL), body: body)
+    }
+
+    static func withPhoneWAV<T>(_ plain: Data, body: (URL) async throws -> T) async throws -> T {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("cedarnotes-phone-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let tmp = scratch.appendingPathComponent("audio.wav")
+        try plain.write(to: tmp, options: .withoutOverwriting)
+        return try await body(tmp)
+    }
+
     /// Remove a temp copy produced by plaintextURL. Never removes originals.
     static func removeTemp(_ url: URL) {
         guard url.path.hasPrefix(NSTemporaryDirectory()) else { return }

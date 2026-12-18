@@ -13,6 +13,7 @@ enum FeatureRoute: String, CaseIterable, Identifiable {
     case people
     case share
     case commitments
+    case backup
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -26,6 +27,7 @@ enum FeatureRoute: String, CaseIterable, Identifiable {
         case .people: return "People"
         case .share: return "Share"
         case .commitments: return "Commitments"
+        case .backup: return "Backup"
         }
     }
 }
@@ -53,6 +55,7 @@ struct FeatureSidebarLinks: View {
                 PeopleSidebarLink()
                 ShareSidebarLink()
                 CommitmentsSidebarLink()
+                Button { FeatureNav.shared.route = .backup } label: { Label("Backup", systemImage: "externaldrive.badge.lock") }.buttonStyle(.plain)
             }
         }
     }
@@ -80,6 +83,7 @@ struct FeatureRoutePane: View {
             case .people: PeopleRouteView()
             case .share: ShareRouteView()
             case .commitments: CommitmentsRouteView()
+            case .backup: BackupRouteView()
             }
         }
     }
@@ -96,6 +100,7 @@ struct FeatureDetailSections: View {
             PreBriefSection(meeting: meeting)
             FollowUpTodoSection(meeting: meeting)
             DealMemoSection(meeting: meeting)
+            DealTimelineSection(meeting: meeting)
             AudioDetailSection(meeting: meeting)
             ImageAttachmentsSection(meeting: meeting)
             CaptureDetailSection(meeting: meeting)
@@ -121,7 +126,7 @@ enum FeatureLifecycle {
         ShareFeature.start()
         Commitments.scheduleNudges()
     }
-    static func meetingFinished(id: Int64) {
+    static func meetingFinished(id: Int64, allowAutomaticSharing: Bool = true) {
         NotesFeature.meetingFinished(id: id)
         ChatFeature.meetingFinished(id: id)
         LibraryFeature.meetingFinished(id: id)
@@ -130,8 +135,10 @@ enum FeatureLifecycle {
         LanguageFeature.meetingFinished(id: id)
         VoiceTypingFeature.meetingFinished(id: id)
         PeopleFeature.meetingFinished(id: id)
-        ShareFeature.meetingFinished(id: id)
-        AutoExport.meetingFinished(id: id)
+        if allowAutomaticSharing {
+            ShareFeature.meetingFinished(id: id)
+            AutoExport.meetingFinished(id: id)
+        }
         Commitments.sync()
         Commitments.scheduleNudges()
     }

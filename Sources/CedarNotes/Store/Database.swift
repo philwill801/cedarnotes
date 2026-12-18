@@ -34,10 +34,23 @@ struct SearchHit: Identifiable, Hashable {
 final class Database {
     static let shared = Database()
     private var db: OpaquePointer?
+    private var openedEncryptionKey: [UInt8]?
+    var isOpen: Bool { db != nil }
 
     private init() {
         LaunchLog.log("Database init: open")
         let dir = Database.storageDirectory()
+        guard case .absent = LibraryRecovery.configuration(in: dir) else { return }
+        if FileManager.default.fileExists(atPath: UpdateSwapScript.rollbackFolder(for: Bundle.main.bundleURL).path) {
+            // A future in-app swap left the previous app on disk. A new build
+            // may open a verified encrypted library, but cannot create a store
+            // or convert an unverified legacy file while it is being tried.
+            guard let key = DatabaseKey.readOriginalForRecovery(), openRecoveredLibrary(using: key) else {
+                LaunchLog.log("Update startup: original library not verified; previous app retained")
+                return
+            }
+            return
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("cedarnotes.sqlite").path
         guard let key = DatabaseKey.loadOrCreate() else {
@@ -59,14 +72,106 @@ final class Database {
             guard Database.migratePlaintextToEncrypted(path: path, key: key),
                   Database.openKeyed(path: path, key: key, into: &db),
                   Database.readsWithKey(db) else {
+                if let db { sqlite3_close(db) }
+                db = nil
                 NSLog("CedarNotes: existing database is not readable (wrong key or corrupt); leaving it untouched")
                 return
             }
             NSLog("CedarNotes: migrated plaintext database to encrypted storage")
         }
+        finishOpen(using: key)
+    }
+
+    /// Called only by the locked startup path, on its single background lane.
+    /// Never creates a DB or attempts a plaintext conversion for a recovery key.
+    func openRecoveredLibrary(using key: [UInt8]) -> Bool {
+        guard db == nil else { return false }
+        let file = Database.storageDirectory().appendingPathComponent("cedarnotes.sqlite")
+        guard LibraryRecovery.verifiesEncryptedLibrary(file, key: key) else { return false }
+        var h: OpaquePointer?
+        let rc = sqlite3_open_v2(file.path, &h, SQLITE_OPEN_READWRITE, nil)
+        guard rc == SQLITE_OK, let h, sqlite3_key(h, key, Int32(key.count)) == SQLITE_OK,
+              Database.readsWithKey(h) else {
+            if let h { sqlite3_close(h) }
+            return false
+        }
+        db = h
+        finishOpen(using: key)
+        return true
+    }
+
+    private func finishOpen(using key: [UInt8]) {
+        openedEncryptionKey = key
+        DatabaseKey.cacheVerifiedSessionKey(key)
         exec("PRAGMA foreign_keys = ON;")
         migrate()
         LaunchLog.log("Database init: open ok")
+    }
+
+    /// Reads the key already verified by this live database, never prompts or generates a key.
+    func stageRecoverySnapshot(to destination: URL) throws -> [UInt8] {
+        guard let key = openedEncryptionKey else { throw LibraryRecovery.Failure.invalid }
+        try copyForBackup(to: destination, key: key)
+        return key
+    }
+
+    /// A missing Keychain item is not permission to make an unreadable
+    /// encrypted library look new. Inspect backing storage without writes.
+    static func canCreateLibraryKey() -> Bool { canCreateLibraryKey(in: storageDirectory()) }
+
+    static func canCreateLibraryKey(in dir: URL) -> Bool {
+        let file = dir.appendingPathComponent("cedarnotes.sqlite")
+        do {
+            // attributesOfItem does not silently collapse filesystem errors
+            // into "missing" and lets us reject nonregular files/symlinks.
+            let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { return false }
+            // Only a legacy, independently readable plaintext DB qualifies.
+            // immutable=1 prevents SQLite from creating/altering WAL/SHM.
+            // Block out-of-band or pending sidecars rather than ignoring them.
+            guard sidecarsAreAbsent(file) else { return false }
+            let fd = try FileHandle(forReadingFrom: file)
+            defer { try? fd.close() }
+            guard try fd.read(upToCount: 16) == Data("SQLite format 3\0".utf8) else { return false }
+            var h: OpaquePointer?
+            let uri = file.absoluteString + "?mode=ro&immutable=1"
+            let result = sqlite3_open_v2(uri, &h, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil)
+            defer { if let h { sqlite3_close(h) } }
+            guard result == SQLITE_OK, let h else { return false }
+            var stmt: OpaquePointer?
+            defer { if let stmt { sqlite3_finalize(stmt) } }
+            guard sqlite3_prepare_v2(h, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='meetings';", -1, &stmt, nil) == SQLITE_OK,
+                  let stmt, sqlite3_step(stmt) == SQLITE_ROW else { return false }
+            return sqlite3_column_int(stmt, 0) == 1
+        } catch {
+            guard isMissingStorage(error), sidecarsAreAbsent(file) else { return false }
+            // A library interrupted before its DB was restored may still
+            // contain encrypted audio or recovery files. Keep their key safe.
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+                return entries.isEmpty
+            } catch {
+                return isMissingStorage(error)
+            }
+        }
+    }
+
+    private static func isMissingStorage(_ error: Error) -> Bool {
+        let e = error as NSError
+        return e.domain == NSCocoaErrorDomain &&
+            (e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError)
+    }
+
+    private static func sidecarsAreAbsent(_ file: URL) -> Bool {
+        for suffix in ["-wal", "-shm", "-journal", ".encrypted"] {
+            do {
+                _ = try FileManager.default.attributesOfItem(atPath: file.path + suffix)
+                return false
+            } catch {
+                if !isMissingStorage(error) { return false }
+            }
+        }
+        return true
     }
 
     /// Open with the encryption key applied. Any later statement verifies it.
@@ -79,6 +184,18 @@ final class Database {
         }
         handle = h
         return true
+    }
+
+    /// Consistent SQLite snapshot to a fresh encrypted scratch database.
+    func copyForBackup(to url: URL, key: [UInt8]) throws {
+        guard let db else { throw CocoaError(.fileReadNoPermission) }
+        var dst: OpaquePointer?
+        guard Self.openKeyed(path: url.path, key: key, into: &dst), let dst else { throw CocoaError(.fileWriteUnknown) }
+        defer { sqlite3_close(dst) }
+        guard let copy = sqlite3_backup_init(dst, "main", db, "main") else { throw CocoaError(.fileWriteUnknown) }
+        let copied = sqlite3_backup_step(copy, -1)
+        let finished = sqlite3_backup_finish(copy)
+        guard copied == SQLITE_DONE, finished == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// True when the key actually unlocks the file (wrong key / plaintext fails).
@@ -173,6 +290,11 @@ final class Database {
             text TEXT NOT NULL
         );
         """)
+        exec("""
+        CREATE TABLE IF NOT EXISTS audio_segment_clock (
+            segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE
+        );
+        """)
         exec("CREATE INDEX IF NOT EXISTS idx_segments_meeting ON segments(meeting_id, t);")
         exec("""
         CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
@@ -227,6 +349,18 @@ final class Database {
         return sqlite3_last_insert_rowid(db)
     }
 
+    func createAudioMeeting(title: String, source: String = RecordedAudioSource.speakerphone) -> Int64? {
+        let stmt = prepare("INSERT INTO meetings (started_at, app_name, title, status) VALUES (?, ?, ?, 'recording') RETURNING id;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+        bindText(stmt, 2, source)
+        bindText(stmt, 3, title)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let id = sqlite3_column_int64(stmt, 0)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { return nil }
+        return id
+    }
+
     /// Set when a call really ended (used to close out calls a quit or crash left open).
     func setEnded(id: Int64, at date: Date) {
         let stmt = prepare("UPDATE meetings SET ended_at = ?, status = 'done' WHERE id = ?;")
@@ -276,6 +410,45 @@ final class Database {
         bindText(stmt, 3, channel)
         bindText(stmt, 4, text)
         if sqlite3_step(stmt) != SQLITE_DONE { NSLog("CedarNotes: addSegment failed") }
+    }
+
+    /// All-or-nothing insert for the separate phone flow. Never overwrite edits.
+    func saveAudioTranscriptIfEmpty(meetingID: Int64, rows: [PhoneTranscriptRow]) -> Bool {
+        guard !rows.isEmpty, sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
+        var committed = false
+        defer { if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) } }
+        guard segments(meetingId: meetingID).isEmpty else { return false }
+        let stmt = prepare("INSERT INTO segments (meeting_id, t, channel, text) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM meetings WHERE id = ? AND app_name IN (?, ?) AND status = 'done' AND deleted_at IS NULL);")
+        let clock = prepare("INSERT INTO audio_segment_clock(segment_id) VALUES (?);")
+        defer { sqlite3_finalize(stmt); sqlite3_finalize(clock) }
+        for row in rows {
+            guard row.seconds.isFinite, row.seconds >= 0 else { return false }
+            sqlite3_bind_int64(stmt, 1, meetingID)
+            sqlite3_bind_double(stmt, 2, row.seconds)
+            bindText(stmt, 3, row.speaker)
+            bindText(stmt, 4, row.text)
+            sqlite3_bind_int64(stmt, 5, meetingID)
+            bindText(stmt, 6, RecordedAudioSource.speakerphone)
+            bindText(stmt, 7, RecordedAudioSource.imported)
+            guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
+            if row.hasReliableAudioTime {
+                sqlite3_bind_int64(clock, 1, sqlite3_last_insert_rowid(db))
+                guard sqlite3_step(clock) == SQLITE_DONE else { return false }
+                sqlite3_reset(clock)
+            }
+            sqlite3_reset(stmt)
+        }
+        committed = sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK
+        return committed
+    }
+
+    func reliableAudioSegmentIDs(meetingID: Int64) -> Set<Int64> {
+        let stmt = prepare("SELECT s.id FROM segments s JOIN audio_segment_clock a ON a.segment_id=s.id WHERE s.meeting_id=?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, meetingID)
+        var ids: Set<Int64> = []
+        while sqlite3_step(stmt) == SQLITE_ROW { ids.insert(sqlite3_column_int64(stmt, 0)) }
+        return ids
     }
 
     func updateSegmentLabel(id: Int64, to label: String) {

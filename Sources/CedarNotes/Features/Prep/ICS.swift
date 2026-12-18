@@ -396,7 +396,7 @@ enum ICS {
 }
 
 enum PrepText {
-    /// "jane.doe@acme.com" becomes "Jane Doe".
+    /// "jane.doe@acme.example" becomes "Jane Doe".
     static func nameFromEmail(_ email: String) -> String {
         let local = email.split(separator: "@").first.map(String.init) ?? email
         let words = local.replacingOccurrences(of: ".", with: " ")

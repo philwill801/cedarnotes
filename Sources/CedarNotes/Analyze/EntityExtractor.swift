@@ -76,7 +76,7 @@ enum EntityExtractor {
                 cleaned.append((name, n))
             }
         }
-        // Drop "Phil" when "Phil Williams" is already listed.
+        // Drop "Alex" when "Alex Reed" is already listed.
         let fulls = cleaned.filter { $0.name.contains(" ") }.map { $0.name.lowercased() }
         let out = cleaned.filter { c in
             c.name.contains(" ") || !fulls.contains(where: { $0.hasPrefix(c.name.lowercased() + " ") || $0.hasSuffix(" " + c.name.lowercased()) })

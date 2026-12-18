@@ -6,8 +6,10 @@ struct CedarNotesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var state = AppState.shared
 
-    init() {
+    @MainActor init() {
         LaunchLog.log("app init")
+        if CommandLine.arguments.contains("--migration-data-check") { SelfTest.runMigrationDataCheck() }
+        BackupFilePanels.offerFreshRestore()
         // Headless CI verification: these flags run checks and exit before any
         // UI or app state comes up.
         if SelfTest.invoked { SelfTest.run() }
@@ -21,6 +23,9 @@ struct CedarNotesApp: App {
         if SelfTest.calendarTestInvoked { SelfTest.runCalendarTest() }
         if SelfTest.speakerTagTestInvoked { SelfTest.runSpeakerTagTest() }
         if SelfTest.dbkeyTestInvoked { SelfTest.runDBKeyTest() }
+        if let i = CommandLine.arguments.firstIndex(of: "--qa-verified-update-archive"), CommandLine.arguments.count > i + 2 {
+            SelfTest.runVerifiedUpdateArchiveQA(zip: CommandLine.arguments[i + 1], sha: CommandLine.arguments[i + 2])
+        }
         if SelfTest.updaterTestInvoked { SelfTest.runUpdaterTest() }
         if let i = CommandLine.arguments.firstIndex(of: "--updater-install-test"), CommandLine.arguments.count > i + 2 {
             SelfTest.runUpdaterInstallTest(zip: CommandLine.arguments[i + 1], target: CommandLine.arguments[i + 2])
@@ -81,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The hosting view must not drive the window size: SwiftUI content that
         // grows (an update notice, long text) used to stretch the window off
         // the screen and block resizing.
-        let hosting = NSHostingView(rootView: ContentView().environmentObject(AppState.shared))
+        let hosting = NSHostingView(rootView: LibraryStartupView().environmentObject(AppState.shared))
         hosting.sizingOptions = []
         window.contentView = hosting
         window.contentMinSize = NSSize(width: 720, height: 480)
@@ -132,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// CI: the main window must stay on screen and resizable when the update
-    /// notice appears, and the app menu must carry "Check for Updates…".
+    /// notice appears, and the app menu must carry "Release Notes…".
     func runWindowTest() {
         NSApp.setActivationPolicy(.regular)
         let longCall = CommandLine.arguments.contains("--long-call")
@@ -146,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                            startedAt: Date().addingTimeInterval(-4000), endedAt: Date().addingTimeInterval(-100))
             for i in 0..<700 {
                 let you = i % 3 != 2
-                Database.shared.addSegment(meetingId: id, t: TimeInterval(i * 4), channel: you ? "You" : (i % 2 == 0 ? "Chris Moody" : "Mandy Dhaliwal"),
+                Database.shared.addSegment(meetingId: id, t: TimeInterval(i * 4), channel: you ? "You" : (i % 2 == 0 ? "Taylor Finch" : "Morgan Hale"),
                     text: you ? "And ultimately what matters is building a sustainable business and how businesses are bought is based off of cash flow, right? Line \(i)." : "Yeah.")
             }
             let longSummary = (0..<14).map { "- Decision \($0): we agreed to put a hard line in the sand on cash runway, revisit in three quarters, and keep the CEO transition plan on the table for the board." }.joined(separator: "\n")
@@ -182,9 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 w.setContentSize(NSSize(width: 720, height: 480))
                 let titles = NSApp.mainMenu?.items.first?.submenu?.items.map { $0.title } ?? []
                 print("INFO: app menu: \(titles)")
-                check("app menu has Check for Updates…", titles.contains("Check for Updates…"))
+                check("app menu has Release Notes…", titles.contains("Release Notes…"))
                 check("app menu has Reset Window Layout", titles.contains("Reset Window Layout"))
-                check("Check for Updates… sits right after About", titles.first?.hasPrefix("About") == true && titles.dropFirst().first == "Check for Updates…")
+                check("Release Notes… sits right after About", titles.first?.hasPrefix("About") == true && titles.dropFirst().first == "Release Notes…")
                 print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
                 // Leave the window up a moment so a screenshot can be taken.
                 if longCall {
@@ -206,9 +211,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         LaunchLog.log("didFinishLaunching")
-        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) {
-            Updater.shared.startAutoChecks()
-        }
         if CommandLine.arguments.contains("--window-test") { runWindowTest(); return }
         // Dock icon always visible while running so it's obvious the app is up;
         // the menu bar icon remains for quick access. The main window opens at
@@ -216,18 +218,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         showHostedWindow()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UpdateMenu.shared.keepInstalled() }
-        // One time: redo People/Companies for existing calls with the stricter filter.
-        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }), !UserDefaults.standard.bool(forKey: "cedarnotes.entities.v2") {
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                for m in Database.shared.meetings() {
-                    EntityExtractor.refresh(meetingId: m.id, title: m.title)
-                    await Task.yield()
-                }
-                UserDefaults.standard.set(true, forKey: "cedarnotes.entities.v2")
-                AppState.shared.reloadMeetings()
-            }
-        }
         // CI verification hook: force the main window visible so a headless
         // screenshot can prove the UI renders.
         if CommandLine.arguments.contains("--show-window") {

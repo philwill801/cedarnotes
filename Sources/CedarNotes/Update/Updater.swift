@@ -2,9 +2,8 @@ import Foundation
 import SwiftUI
 import AppKit
 
-/// In-app updates from GitHub Releases (philwill801/cedarnotes). No account, no
-/// subscription. The only network call is a read of the public releases API,
-/// plus the download of the release zip when the user presses "Update now".
+/// User-initiated checks against the pinned official GitHub release feed.
+/// No periodic checks, re-signing, permission resets or discarded rollback app.
 @MainActor
 final class Updater: ObservableObject {
     static let shared = Updater()
@@ -12,47 +11,120 @@ final class Updater: ObservableObject {
     static let repo = "philwill801/cedarnotes"
     static let bundleId = "com.cedarnotes.app"
 
+    /// The single page the release-notes entry points are allowed to open.
+    static let releasesIndexURL = URL(string: "https://github.com/philwill801/cedarnotes/releases")!
+
     enum Phase: Equatable {
-        case idle
-        case checking
-        case upToDate
+        case idle, checking, upToDate, preparing, installing
         case available(version: String)
-        case downloading
-        case installing
         case failed(String)
     }
 
-    struct Release: Equatable {
-        let version: String
-        let tag: String
-        let zipURL: URL
-        let notes: String
-        let pageURL: URL?
-    }
-
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var latest: Release?
-    @Published private(set) var lastChecked: Date?
+    private var candidate: UpdateFeedCandidate.Build?
+    private let network = URLSession(configuration: .ephemeral)
+    var canInstall: Bool {
+        if case .available = phase { return candidate != nil }
+        return false
+    }
+    static var previousAppURL: URL { UpdateSwapScript.rollbackFolder(for: Bundle.main.bundleURL).appendingPathComponent("CedarNotes.app", isDirectory: true) }
 
-    /// Version of the running app, e.g. "0.5.0".
+    /// Version of the running app, e.g. "1.1.4".
     static var currentVersion: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "unknown"
-    }
-
-    var updateAvailable: Bool {
-        if case .available = phase { return true }
-        return false
     }
 
     var statusText: String {
         switch phase {
         case .idle: return "Version \(Self.currentVersion)"
-        case .checking: return "Version \(Self.currentVersion) · checking for updates…"
+        case .checking: return "Checking for updates…"
         case .upToDate: return "Version \(Self.currentVersion) · up to date"
         case .available(let v): return "Version \(Self.currentVersion) · v\(v) is available"
-        case .downloading: return "Downloading the update…"
-        case .installing: return "Installing. CedarNotes will reopen on its own."
-        case .failed(let m): return "Update problem: \(m)"
+        case .preparing: return "Downloading and verifying the update…"
+        case .installing: return "Installing. The previous app will be kept."
+        case .failed(let message): return message
+        }
+    }
+
+    func check() async {
+        switch phase { case .checking, .preparing, .installing: return; default: break }
+        phase = .checking
+        candidate = nil
+        var request = URLRequest(url: UpdateFeedCandidate.feed, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("CedarNotes/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, raw) = try await network.data(for: request)
+            guard let reply = raw as? HTTPURLResponse, reply.statusCode == 200, reply.url == UpdateFeedCandidate.feed else {
+                phase = .failed("GitHub could not check for updates. Nothing was changed."); return
+            }
+            switch UpdateFeedCandidate.classify(data, isNewer: { Self.isNewer($0, than: Self.currentVersion) }) {
+            case .notNewer: phase = .upToDate
+            case .blocked(let message): phase = .failed(message)
+            case .ready(let build): candidate = build; phase = .available(version: build.version)
+            }
+        } catch { phase = .failed("Could not check GitHub. Nothing was changed.") }
+    }
+
+    func install() async {
+        guard canInstall, let build = candidate else { return }
+        let state = AppState.shared, fm = FileManager.default
+        guard state.startupLibraryReady, state.canBackUpLibrary else {
+            phase = .failed("Open your library and finish current work before installing."); return
+        }
+        guard !fm.fileExists(atPath: Self.previousAppURL.deletingLastPathComponent().path) else {
+            phase = .failed("A previous CedarNotes app is still saved. Review it using Show Previous App before another update."); return
+        }
+        let old = Bundle.main.bundleURL
+        guard fm.isWritableFile(atPath: old.deletingLastPathComponent().path) else {
+            phase = .failed("CedarNotes cannot replace the app in this folder. Nothing was changed."); return
+        }
+        let prompt = NSAlert()
+        prompt.messageText = "Install CedarNotes v\(build.version)?"
+        prompt.informativeText = "CedarNotes will close and reopen. The previous app is kept beside it in a rollback folder. If the existing library key needs authorization, respond only to the prompt from macOS."
+        prompt.addButton(withTitle: "Install Update")
+        prompt.addButton(withTitle: "Cancel")
+        guard prompt.runModal() == .alertFirstButtonReturn, state.takeLibraryBackupLock() else { return }
+        var launched = false
+        let work = fm.temporaryDirectory.appendingPathComponent("cedarnotes-verified-update-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            if !launched {
+                state.releaseLibraryBackupLock()
+                try? fm.removeItem(at: work)
+            }
+        }
+        phase = .preparing
+        do {
+            try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let request = URLRequest(url: build.url, timeoutInterval: 60)
+            let (temp, raw) = try await network.download(for: request)
+            guard let response = raw as? HTTPURLResponse, response.statusCode == 200,
+                  let landed = response.url, landed.scheme == "https", landed.user == nil, landed.password == nil,
+                  ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(landed.host ?? "") else { throw UpdateFeedCandidate.Failure.archive }
+            let zip = work.appendingPathComponent("update.zip")
+            try fm.moveItem(at: temp, to: zip)
+            let out = work.appendingPathComponent("out", isDirectory: true)
+            try fm.createDirectory(at: out, withIntermediateDirectories: false)
+            let staged = try await Task.detached(priority: .utility) {
+                try UpdateFeedCandidate.prepare(zip, build: build, out: out)
+            }.value
+            guard state.startupLibraryReady, state.recording == .idle else { throw UpdateFeedCandidate.Failure.archive }
+            let log = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/CedarNotes-update.log")
+            try fm.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let script = work.appendingPathComponent("swap.sh")
+            try Self.swapScript(pid: ProcessInfo.processInfo.processIdentifier, newApp: staged.path, target: old.path, log: log.path)
+                .write(to: script, atomically: true, encoding: .utf8)
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+            helper.arguments = [script.path]
+            helper.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin", "HOME":fm.homeDirectoryForCurrentUser.path]
+            helper.standardInput = FileHandle.nullDevice
+            try helper.run()
+            launched = true
+            phase = .installing
+            NSApp.terminate(nil)
+        } catch {
+            phase = .failed("CedarNotes could not verify or stage the update. The installed app and library were not changed.")
         }
     }
 
@@ -72,6 +144,14 @@ final class Updater: ObservableObject {
             if p != q { return p > q }
         }
         return false
+    }
+
+    struct Release: Equatable {
+        let version: String
+        let tag: String
+        let zipURL: URL
+        let notes: String
+        let pageURL: URL?
     }
 
     /// Parses the GitHub "latest release" JSON. Returns nil if there is no zip asset.
@@ -96,181 +176,11 @@ final class Updater: ObservableObject {
         return nil
     }
 
-    /// Shell script that waits for the app to quit, swaps the bundle, clears
-    /// quarantine, re-signs ad hoc, resets the permissions that no longer match
-    /// the new unsigned build, and reopens the app.
     static func swapScript(pid: Int32, newApp: String, target: String, log: String) -> String {
-        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        return """
-        #!/bin/bash
-        exec >> \(q(log)) 2>&1
-        echo "== update $(date)"
-        for i in $(seq 1 100); do
-          kill -0 \(pid) 2>/dev/null || break
-          sleep 0.3
-        done
-        NEW=\(q(newApp))
-        TARGET=\(q(target))
-        BACKUP="${TARGET}.old-update"
-        # Old builds were signed by code hash, so their permission entries stop
-        # matching after any update. Builds signed with the fixed requirement keep them.
-        STABLE_OLD=no
-        if codesign -d -r- "$TARGET" 2>&1 | grep -q 'designated => identifier "\(bundleId)"'; then STABLE_OLD=yes; fi
-        rm -rf "$BACKUP"
-        if [ -e "$TARGET" ]; then mv "$TARGET" "$BACKUP" || { echo "cannot move old app"; exit 1; }; fi
-        if ! cp -R "$NEW" "$TARGET"; then
-          echo "copy failed, restoring"
-          rm -rf "$TARGET"
-          [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET"
-          [ -z "$CEDARNOTES_NO_OPEN" ] && open "$TARGET"
-          exit 1
-        fi
-        xattr -cr "$TARGET" || true
-        codesign --force --deep --sign - -r='designated => identifier "\(bundleId)"' "$TARGET" || true
-        if [ -z "$CEDARNOTES_NO_TCC" ] && [ "$STABLE_OLD" != "yes" ]; then
-          for s in ScreenCapture Microphone SpeechRecognition Accessibility; do
-            tccutil reset $s \(bundleId) || true
-          done
-        fi
-        rm -rf "$BACKUP"
-        echo "swapped ok"
-        [ -z "$CEDARNOTES_NO_OPEN" ] && open "$TARGET"
-        exit 0
-        """.replacingOccurrences(of: "\\(bundleId)", with: Updater.bundleId)
+        UpdateSwapScript.render(pid: pid, newApp: newApp, target: target, log: log, bundleId: bundleId)
     }
 
-    /// CI window test: shows the "update available" state without the network.
-    func debugForceAvailable() {
-        let rel = Release(version: "9.9.9", tag: "v9.9.9", zipURL: URL(string: "https://github.com/philwill801/cedarnotes/releases/download/v9.9.9/x.zip")!, notes: "", pageURL: nil)
-        latest = rel
-        phase = .available(version: rel.version)
-    }
-
-    // MARK: - Check
-
-    private var autoTimer: Timer?
-
-    /// Quiet check at launch and then daily while the app stays open.
-    func startAutoChecks() {
-        guard autoTimer == nil else { return }
-        Task { await check(userInitiated: false) }
-        autoTimer = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { _ in
-            Task { @MainActor in await Updater.shared.check(userInitiated: false) }
-        }
-    }
-
-    func check(userInitiated: Bool = true) async {
-        switch phase {
-        case .downloading, .installing, .checking: return
-        default: break
-        }
-        let previous = phase
-        phase = .checking
-        do {
-            let url = URL(string: "https://api.github.com/repos/\(Self.repo)/releases/latest")!
-            var req = URLRequest(url: url, timeoutInterval: 20)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("CedarNotes/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-                throw UpdateError.msg("GitHub answered with an error. Try again in a minute.")
-            }
-            guard let rel = Self.parseRelease(data) else {
-                throw UpdateError.msg("The newest release has no downloadable app.")
-            }
-            lastChecked = Date()
-            latest = rel
-            phase = Self.isNewer(rel.version, than: Self.currentVersion) ? .available(version: rel.version) : .upToDate
-        } catch {
-            if userInitiated {
-                phase = .failed(Self.describe(error))
-            } else {
-                // Silent background check: keep whatever we knew before.
-                phase = (previous == .checking) ? .idle : previous
-            }
-        }
-    }
-
-    // MARK: - Install
-
-    func installLatest() async {
-        guard case .available = phase, let rel = latest else { return }
-        phase = .downloading
-        do {
-            let work = FileManager.default.temporaryDirectory
-                .appendingPathComponent("cedarnotes-update-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-
-            var req = URLRequest(url: rel.zipURL, timeoutInterval: 120)
-            req.setValue("CedarNotes/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
-            let (tmp, resp) = try await URLSession.shared.download(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-                throw UpdateError.msg("The download failed. Try again in a minute.")
-            }
-            let zip = work.appendingPathComponent("update.zip")
-            try FileManager.default.moveItem(at: tmp, to: zip)
-
-            phase = .installing
-            let out = work.appendingPathComponent("out")
-            try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-            let unzip = try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, out.path])
-            guard unzip == 0 else { throw UpdateError.msg("The download could not be unpacked.") }
-
-            guard let newApp = Self.findApp(in: out) else {
-                throw UpdateError.msg("The download did not contain CedarNotes.app.")
-            }
-            // Sanity: right app, right version, runs on this Mac.
-            let plist = newApp.appendingPathComponent("Contents/Info.plist")
-            guard let info = NSDictionary(contentsOf: plist),
-                  info["CFBundleIdentifier"] as? String == Self.bundleId else {
-                throw UpdateError.msg("The download is not CedarNotes.")
-            }
-            let newVersion = info["CFBundleShortVersionString"] as? String ?? ""
-            guard Self.isNewer(newVersion, than: Self.currentVersion) else {
-                throw UpdateError.msg("The download is not newer than this version.")
-            }
-            _ = try Self.run("/usr/bin/xattr", ["-cr", newApp.path])
-
-            let target = Bundle.main.bundleURL
-            let parent = target.deletingLastPathComponent().path
-            guard FileManager.default.isWritableFile(atPath: parent) else {
-                // Cannot replace in place: show the new app so it can be dragged over.
-                NSWorkspace.shared.activateFileViewerSelecting([newApp])
-                throw UpdateError.msg("CedarNotes can't replace itself in \(parent). The new version is shown in Finder: move it over the old one.")
-            }
-
-            let logURL = URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent("Library/Logs/CedarNotes-update.log")
-            try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let script = Self.swapScript(pid: ProcessInfo.processInfo.processIdentifier,
-                                         newApp: newApp.path, target: target.path, log: logURL.path)
-            let scriptURL = work.appendingPathComponent("swap.sh")
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
-
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = [scriptURL.path]
-            p.standardInput = FileHandle.nullDevice
-            try p.run()
-            // Give the script a moment to start, then quit so it can swap us out.
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            NSApp.terminate(nil)
-        } catch {
-            phase = .failed(Self.describe(error))
-        }
-    }
-
-    // MARK: - Utilities
-
-    enum UpdateError: Error { case msg(String) }
-
-    static func describe(_ error: Error) -> String {
-        if case UpdateError.msg(let m) = error { return m }
-        let ns = error as NSError
-        if ns.domain == NSURLErrorDomain { return "No internet connection to GitHub." }
-        return ns.localizedDescription
-    }
+    // MARK: - Utilities used only by the explicit --updater-install-test CLI
 
     static func findApp(in dir: URL) -> URL? {
         guard let en = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil,
@@ -290,51 +200,46 @@ final class Updater: ObservableObject {
         p.waitUntilExit()
         return p.terminationStatus
     }
+
+    /// CI window test: shows the notice state without the network.
+    func debugForceAvailable() {
+        phase = .available(version: "9.9.9")
+    }
 }
 
-/// Small, reusable version + update strip (menu bar popover and main window).
+/// Small, reusable version + release notes strip (menu bar popover and main window).
 struct UpdateStrip: View {
     @ObservedObject private var updater = Updater.shared
     var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(updater.statusText)
-                    .font(.caption)
-                    .foregroundStyle(isProblem ? Color.red : Color.secondary)
-                    .lineLimit(3)
-                Spacer(minLength: 4)
-                switch updater.phase {
-                case .available:
-                    Button("Update now") { Task { await updater.installLatest() } }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                case .downloading, .installing, .checking:
-                    ProgressView().controlSize(.small)
-                default:
-                    Button("Check for updates") { Task { await updater.check() } }
-                        .controlSize(.small)
+            Text(updater.statusText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if updater.canInstall {
+                    Button("Update Now…") { Task { await updater.install() } }
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Button("Check for Updates") { Task { await updater.check() } }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(updater.phase == .checking || updater.phase == .preparing || updater.phase == .installing)
                 }
+                Button("Release Notes…") { UpdateMenu.shared.openReleaseNotes() }
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            if updater.updateAvailable {
-                Text("CedarNotes will quit, swap in the new version and reopen. Because the app is unsigned, macOS will ask you to allow Screen Recording, Microphone, Speech and Accessibility again.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .controlSize(.small)
         }
-    }
-
-    private var isProblem: Bool {
-        if case .failed = updater.phase { return true }
-        return false
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 
-/// "Check for Updates…" in the app menu: checks now and answers in a dialog,
-/// so the result never depends on the window layout.
+/// "Release Notes…" in the app menu: confirms first, then opens the pinned
+/// releases index in the browser. Never downloads or installs anything itself.
 @MainActor
 final class UpdateMenu: NSObject {
     static let shared = UpdateMenu()
@@ -352,16 +257,44 @@ final class UpdateMenu: NSObject {
 
     func install() {
         guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return }
-        if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.checkNow) }) {
-            let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkNow), keyEquivalent: "")
+        if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.openReleaseNotes) }) {
+            let item = NSMenuItem(title: "Release Notes…", action: #selector(UpdateMenu.openReleaseNotes), keyEquivalent: "")
             item.target = self
             appMenu.insertItem(item, at: min(1, appMenu.items.count))
+        }
+        if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.checkForUpdates) }) {
+            let item = NSMenuItem(title: "Check for Updates…", action: #selector(UpdateMenu.checkForUpdates), keyEquivalent: "")
+            item.target = self
+            appMenu.insertItem(item, at: min(2, appMenu.items.count))
+        }
+        if FileManager.default.fileExists(atPath: Updater.previousAppURL.path),
+           !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.showPreviousApp) }) {
+            let item = NSMenuItem(title: "Show Previous App", action: #selector(UpdateMenu.showPreviousApp), keyEquivalent: "")
+            item.target = self
+            appMenu.insertItem(item, at: min(3, appMenu.items.count))
         }
         if !appMenu.items.contains(where: { $0.action == #selector(UpdateMenu.resetLayout) }) {
             let reset = NSMenuItem(title: "Reset Window Layout", action: #selector(UpdateMenu.resetLayout), keyEquivalent: "")
             reset.target = self
             appMenu.insertItem(reset, at: min(2, appMenu.items.count))
         }
+    }
+
+    @objc func checkForUpdates() {
+        Task {
+            let updater = Updater.shared
+            await updater.check()
+            let alert = NSAlert()
+            alert.messageText = updater.statusText
+            if updater.canInstall { alert.addButton(withTitle: "Review Update…") }
+            alert.addButton(withTitle: "Close")
+            if alert.runModal() == .alertFirstButtonReturn, updater.canInstall { await updater.install() }
+        }
+    }
+
+    @objc func showPreviousApp() {
+        guard FileManager.default.fileExists(atPath: Updater.previousAppURL.path) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([Updater.previousAppURL])
     }
 
     /// Forgets any saved window or split-view geometry and puts the window back at a normal size, centered.
@@ -378,33 +311,17 @@ final class UpdateMenu: NSObject {
         w.setFrame(frame, display: true, animate: true)
     }
 
-    @objc func checkNow() {
-        Task { @MainActor in
-            let u = Updater.shared
-            await u.check(userInitiated: true)
-            let alert = NSAlert()
-            alert.icon = NSApp.applicationIconImage
-            switch u.phase {
-            case .available(let v):
-                alert.messageText = "CedarNotes \(v) is available"
-                alert.informativeText = "You have \(Updater.currentVersion). CedarNotes will quit, swap in the new version and reopen. Because the app is unsigned, macOS will ask you to allow Screen Recording, Microphone, Speech and Accessibility again."
-                alert.addButton(withTitle: "Update now")
-                alert.addButton(withTitle: "Later")
-                NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertFirstButtonReturn { await u.installLatest() }
-            case .failed(let m):
-                alert.messageText = "Could not check for updates"
-                alert.informativeText = m
-                alert.addButton(withTitle: "OK")
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
-            default:
-                alert.messageText = "CedarNotes is up to date"
-                alert.informativeText = "You have version \(Updater.currentVersion), the newest release."
-                alert.addButton(withTitle: "OK")
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
-            }
+    /// The Release Notes menu item offers a browser link, never an install.
+    @objc func openReleaseNotes() {
+        let alert = NSAlert()
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "Open CedarNotes release notes?"
+        alert.informativeText = "You have version \(Updater.currentVersion). This opens the CedarNotes releases page in your browser. CedarNotes will not download or install anything."
+        alert.addButton(withTitle: "Open Release Notes")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(Updater.releasesIndexURL)
         }
     }
 }

@@ -32,7 +32,7 @@ final class CaptureController: ObservableObject {
     var isActive: Bool { clock.phase != .idle }
     var elapsedText: String { CaptureClock.format(clock.elapsed(at: now)) }
 
-    func begin(meetingId: Int64, startedAt: Date) {
+    func begin(meetingId: Int64, startedAt: Date, allowSnapshots: Bool = true) {
         self.meetingId = meetingId
         CapturePauseGate.shared.isPaused = false
         clock.begin(at: Date())
@@ -41,7 +41,7 @@ final class CaptureController: ObservableObject {
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.now = Date() }
         }
-        if snapshotsEnabled { snapshotter.start(meetingId: meetingId, startedAt: startedAt) }
+        if snapshotsEnabled && allowSnapshots { snapshotter.start(meetingId: meetingId, startedAt: startedAt) }
         if indicatorEnabled { showPanel() }
     }
 

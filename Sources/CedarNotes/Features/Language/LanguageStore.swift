@@ -62,7 +62,7 @@ enum LanguageStore {
 
     static let maxContextualStrings = 100
 
-    /// Phrases the user wants recognized correctly ("Jory", "Cedarbench").
+    /// Phrases the user wants recognized correctly ("Park", "Exampleco").
     static func vocabulary() -> [String] {
         FeatureKV.getJSON(area, "vocabulary", as: [String].self) ?? []
     }

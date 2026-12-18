@@ -27,6 +27,7 @@ enum LibraryStore {
     }
     static func deleteFolder(id: String) {
         FeatureKV.delete(area, "folder." + id)
+        FeatureKV.delete("decisions", "folder." + id)
         for (k, v) in FeatureKV.list(area, prefix: "member.") {
             var set = Set(v.split(separator: ",").map(String.init))
             if set.remove(id) != nil { writeMembership(key: k, set) }
@@ -82,9 +83,11 @@ enum LibraryStore {
         let days = retentionDays
         guard days > 0 else { return 0 }
         let cutoff = now.addingTimeInterval(-Double(days) * 86400)
-        let ids = Database.shared.deleteSegments(startedBefore: cutoff)
+        let disposition = Set(Database.shared.meetings().filter { $0.startedAt < cutoff && $0.status == "done" }.map(\.id))
+        let transcripts = Set(Database.shared.deleteSegments(startedBefore: cutoff))
+        let ids = transcripts.union(disposition.filter { !AudioParts.parts(meetingId: $0, in: Database.audioDirectory()).isEmpty })
         for id in ids {
-            AudioVault.deleteAudio(for: Database.audioDirectory().appendingPathComponent("meeting-\(id).wav"))
+            for part in AudioParts.parts(meetingId: id, in: Database.audioDirectory()) { AudioVault.deleteAudio(for: part) }
         }
         return ids.count
     }

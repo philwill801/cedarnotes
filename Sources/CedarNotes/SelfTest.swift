@@ -3,6 +3,8 @@ import Speech
 import AVFoundation
 import ScreenCaptureKit
 import CSQLCipher
+import CryptoKit
+import Security
 
 /// Headless runtime verification modes, used by CI:
 ///   CedarNotes --selftest <fixturesDir> <workDir>   import -> SQLite -> export + permission probes
@@ -99,11 +101,11 @@ enum SelfTest {
         check("entities: company pulled from imported note", orgs.contains("Alpine Ventures") || orgs.contains("Microsoft"), orgs.joined(separator: ", "))
         check("entities: person pulled from imported note", found?.people.contains("Sarah Chen") == true, (found?.people ?? []).joined(separator: ", "))
         do {
-            let raw = ["George", "Jamie", "Um", "Christmas", "Uh", "Justin Jory", "Phil Williams", "Hey Jamie", "Justin", "Jesus", "Phil", "Sorry", "Al"]
-            let counts = ["p:George": 3, "p:Jamie": 2, "p:Hey Jamie": 1, "p:Justin": 3, "p:Phil": 4, "p:Justin Jory": 2, "p:Phil Williams": 2]
+            let raw = ["George", "Jamie", "Um", "Christmas", "Uh", "Jordan Park", "Alex Reed", "Hey Jamie", "Jordan", "Jesus", "Alex", "Sorry", "Al"]
+            let counts = ["p:George": 3, "p:Jamie": 2, "p:Hey Jamie": 1, "p:Jordan": 3, "p:Alex": 4, "p:Jordan Park": 2, "p:Alex Reed": 2]
             let p = EntityExtractor.cleanPeople(raw, counts: counts)
             check("entities: filler words, holidays and greetings are not people", !p.contains("Um") && !p.contains("Uh") && !p.contains("Christmas") && !p.contains("Jesus") && !p.contains("Sorry") && !p.contains("Al") && !p.contains("Hey Jamie"), p.joined(separator: ", "))
-            check("entities: real names kept, first names folded into full names", p.contains("Justin Jory") && p.contains("Phil Williams") && p.contains("George") && p.contains("Jamie") && !p.contains("Phil") && !p.contains("Justin"), p.joined(separator: ", "))
+            check("entities: real names kept, first names folded into full names", p.contains("Jordan Park") && p.contains("Alex Reed") && p.contains("George") && p.contains("Jamie") && !p.contains("Alex") && !p.contains("Jordan"), p.joined(separator: ", "))
             let o = EntityExtractor.cleanOrgs(["ISO", "IP", "HVAC", "SAS", "JP Morgan", "Alpine Ventures"], counts: ["o:JP Morgan": 1])
             check("entities: bare acronyms are not companies", o == ["JP Morgan", "Alpine Ventures"], o.joined(separator: ", "))
         }
@@ -403,6 +405,82 @@ enum SelfTest {
             sqlite3_exec(h, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK
         }
 
+        // Pure policy checks: errors never create or replace a real item.
+        do {
+            typealias Policy = LibraryKeyResolution
+            check("recovery: original Keychain fallback accepts only a valid existing key",
+                  Policy.existing(.valid(keyA)) == keyA && Policy.existing(.valid([0])) == nil &&
+                  Policy.existing(.missing) == nil && Policy.existing(.unavailable) == nil)
+            var creates = 0
+            let onGenerate = { creates += 1; return keyB }
+            let onInsert: ([UInt8]) -> Policy.Insert = { _ in creates += 10; return .added }
+            check("key policy: valid existing key is reused",
+                  Policy.resolve(lookup: { .valid(keyA) }, mayCreate: { true }, generate: onGenerate, insert: onInsert) == keyA && creates == 0)
+            check("key policy: failed and malformed reads never write a key",
+                  [.unavailable, .valid([1])].allSatisfy { (probe: Policy.Lookup) in
+                      Policy.resolve(lookup: { probe }, mayCreate: { true }, generate: onGenerate, insert: onInsert) == nil
+                  } && creates == 0)
+            check("key policy: missing key for existing encrypted storage never writes",
+                  Policy.resolve(lookup: { .missing }, mayCreate: { false }, generate: onGenerate, insert: onInsert) == nil && creates == 0)
+            check("key policy: fresh missing item is added once",
+                  Policy.resolve(lookup: { .missing }, mayCreate: { true }, generate: onGenerate, insert: onInsert) == keyB && creates == 11)
+            var attempts = 0
+            check("key policy: duplicate insert reuses the winner's key",
+                  Policy.resolve(lookup: { attempts += 1; return attempts == 1 ? .missing : .valid(keyA) },
+                                 mayCreate: { true }, generate: { keyB }, insert: { _ in .duplicate }) == keyA && attempts == 2)
+        }
+        do {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("key-create-policy", isDirectory: true)
+            do {
+                try fm.createDirectory(at: root, withIntermediateDirectories: false)
+                check("key storage: a fresh directory qualifies", Database.canCreateLibraryKey(in: root))
+                let file = root.appendingPathComponent("cedarnotes.sqlite")
+                let sidecar = root.appendingPathComponent("cedarnotes.sqlite-wal")
+                try Data([1, 2, 3]).write(to: file)
+                check("key storage: unreadable database does not qualify", !Database.canCreateLibraryKey(in: root))
+                try fm.removeItem(at: file)
+                if let h = openRaw(file.path, key: nil) {
+                    sqlite3_exec(h, "CREATE TABLE meetings(id INTEGER PRIMARY KEY);", nil, nil, nil)
+                    sqlite3_close(h)
+                    check("key storage: verified legacy plaintext still qualifies", Database.canCreateLibraryKey(in: root))
+                    try Data([1]).write(to: sidecar)
+                    check("key storage: a pending sidecar denies key creation", !Database.canCreateLibraryKey(in: root))
+                } else { check("key storage: create plaintext fixture", false) }
+            } catch { check("key storage: fixture created", false) }
+        }
+
+        do {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: dir).appendingPathComponent("recovery", isDirectory: true)
+            try fm.createDirectory(at: root, withIntermediateDirectories: false)
+            let library = root.appendingPathComponent("cedarnotes.sqlite")
+            let copy = root.appendingPathComponent(LibraryRecovery.fileName)
+            let phase = LibraryStartupPhase.recoveryLocked
+            check("recovery: asynchronous default startup cannot release a code-locked library", phase.didFinish(opened: true) == phase && phase.deadlineElapsed() == phase)
+            guard let h = openRaw(library.path, key: keyA) else { throw LibraryRecovery.Failure.invalid }
+            let write = sqlite3_exec(h, "CREATE TABLE meetings(id INTEGER PRIMARY KEY); INSERT INTO meetings VALUES (1);", nil, nil, nil)
+            sqlite3_close(h)
+            guard write == SQLITE_OK else { throw LibraryRecovery.Failure.invalid }
+            let original = try Data(contentsOf: library)
+            let code = LibraryRecovery.newCode()
+            check("recovery: encrypted library key is verified before saving", LibraryRecovery.verifiesEncryptedLibrary(library, key: keyA) && !LibraryRecovery.verifiesEncryptedLibrary(library, key: keyB))
+            check("recovery: denied key cannot create a copy", (try? LibraryRecovery.create(code: code, existingKey: keyB, verifiedSnapshot: library, in: root)) == nil && !fm.fileExists(atPath: copy.path))
+            try LibraryRecovery.create(code: code, existingKey: keyA, verifiedSnapshot: library, in: root)
+            let sealed = try Data(contentsOf: copy)
+            check("recovery: authenticated key unlocks existing library", (try? LibraryRecovery.unlock(code: code, in: root)) == keyA)
+            check("recovery: wrong code is refused", (try? LibraryRecovery.unlock(code: LibraryRecovery.newCode(), in: root)) == nil)
+            let conflict = (try? LibraryRecovery.create(code: LibraryRecovery.newCode(), existingKey: keyA, verifiedSnapshot: library, in: root)) == nil
+            let after = try Data(contentsOf: copy)
+            check("recovery: existing copy is add-only", conflict && after == sealed)
+            let wal = URL(fileURLWithPath: library.path + "-wal")
+            try Data([1]).write(to: wal)
+            check("recovery: pending sidecar yields no unlock or rewrite", (try? LibraryRecovery.unlock(code: code, in: root)) == nil)
+            try fm.removeItem(at: wal)
+            let readback = try Data(contentsOf: library)
+            check("recovery: encrypted database bytes unchanged", readback == original)
+        } catch { check("recovery: isolated baked-in self-test could not finish", false) }
+
         // 1. Write through the keyed codec.
         let encPath = dir + "/enc.sqlite"
         if let h = openRaw(encPath, key: keyA) {
@@ -519,12 +597,12 @@ enum SelfTest {
             .init(texts: ["Mute"], parent: 0),
             .init(texts: ["Dana Reyes, Computer audio unmuted, Video on, Speaking"], parent: 0),
             .init(texts: ["Marcus Lee, Computer audio muted, Video off"], parent: 0),
-            .init(texts: ["Phil Williams (Me), Computer audio unmuted"], parent: 0),
+            .init(texts: ["Alex Reed (Me), Computer audio unmuted"], parent: 0),
         ]
         let z = SpeakerTagParser.parse(zoom)
         check("zoom participants", z.participants == ["Dana Reyes", "Marcus Lee"], "\(z.participants)")
         check("zoom active speaker", z.active == ["Dana Reyes"], "\(z.active)")
-        check("zoom self excluded", z.selfName == "Phil Williams" && !z.participants.contains("Phil Williams"), "\(z.selfName ?? "nil")")
+        check("zoom self excluded", z.selfName == "Alex Reed" && !z.participants.contains("Alex Reed"), "\(z.selfName ?? "nil")")
         // Meet-style: separate speaking indicator node next to the name.
         let meet: [AXNodeInfo] = [
             .init(texts: [], parent: nil),
@@ -637,7 +715,7 @@ enum SelfTest {
         // Event parsing + join-link detection on a fixture response.
         let fixture = """
         {"items":[
-          {"id":"e1","summary":"Alpine Ventures sync","start":{"dateTime":"2026-12-01T16:00:00-07:00"},"end":{"dateTime":"2026-12-01T16:30:00-07:00"},"hangoutLink":"https://meet.google.com/abc-defg-hij","attendees":[{"email":"phil@x.com","self":true},{"email":"dana.reyes@alpine.com"},{"email":"b@z.com","displayName":"Sam Ortiz"},{"email":"room1@r.com","resource":true}]},
+          {"id":"e1","summary":"Alpine Ventures sync","start":{"dateTime":"2026-12-01T16:00:00-07:00"},"end":{"dateTime":"2026-12-01T16:30:00-07:00"},"hangoutLink":"https://meet.google.com/abc-defg-hij","attendees":[{"email":"alex@outside.example","self":true},{"email":"dana.reyes@alpine.example"},{"email":"b@z.example","displayName":"Sam Ortiz"},{"email":"room1@rooms.example","resource":true}]},
           {"id":"e2","summary":"Board prep","start":{"dateTime":"2026-12-01T17:00:00-07:00"},"end":{"dateTime":"2026-12-01T17:45:00-07:00"},"location":"https://cedarbench.zoom.us/j/123456789?pwd=x"},
           {"id":"e3","summary":"Focus block","start":{"dateTime":"2026-12-01T18:00:00-07:00"},"end":{"dateTime":"2026-12-01T19:00:00-07:00"}},
           {"id":"e4","summary":"Holiday","start":{"date":"2026-12-25"},"end":{"date":"2026-12-26"}}
@@ -730,9 +808,10 @@ enum SelfTest {
         print("INFO: capture-test begin")
         fflush(stdout)
         let workURL = URL(fileURLWithPath: arg(after: "--capture-test") ?? NSTemporaryDirectory())
-        let wavURL = workURL.appendingPathComponent("capture-probe.wav")
-        try? FileManager.default.createDirectory(at: workURL, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: wavURL)
+        let probe = workURL.appendingPathComponent("capture-probe-\(UUID())", isDirectory: true)
+        try? FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)
+        let cipherURL = probe.appendingPathComponent("meeting-1.wav.enc")
+        defer { try? FileManager.default.removeItem(at: probe) }
 
         let done = DispatchSemaphore(value: 0)
         let outcome = Box<Bool>()
@@ -747,8 +826,13 @@ enum SelfTest {
             print("INFO: permission ok, building capture")
             fflush(stdout)
             let capture = SystemAudioCapture(converter: PCMConverter())
+            let key = SymmetricKey(size: .bits256)
             do {
-                try await capture.start(audioFileURL: wavURL)
+                let writer = try EncryptedPhoneChunks(directory: probe, meeting: 1) { data in
+                    guard let sealed = try AES.GCM.seal(data, using: key).combined else { throw EncryptedPhoneChunks.Failure.emptyCiphertext }
+                    return sealed
+                }
+                try await capture.start(writer: writer)
                 print("INFO: capture started through the app's SystemAudioCapture (SCStream)")
             } catch {
                 print("FAIL: SystemAudioCapture.start threw: \(error.localizedDescription)")
@@ -778,10 +862,11 @@ enum SelfTest {
             print("INFO: stopping capture")
             fflush(stdout)
             await capture.stop()
-            print("INFO: capture stopped, measuring \(wavURL.path)")
+            print("INFO: capture stopped, authenticating and measuring the encrypted fixture")
             fflush(stdout)
 
-            guard let data = try? Data(contentsOf: wavURL), data.count > 44 else {
+            guard let encrypted = try? Data(contentsOf: cipherURL),
+                  let data = try? AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key), data.count > 44 else {
                 print("FAIL: capture produced no WAV (or an empty one)")
                 return
             }
@@ -838,12 +923,12 @@ enum SelfTest {
 
     static func runSummarizeTest() -> Never {
         let transcript = """
-        [00:00:00] Phil: Morning. Goal today is locking the Q1 launch plan.
-        [00:00:12] Justin: The pricing page is the only open item. I reviewed the numbers yesterday.
-        [00:00:25] Phil: I am comfortable with the mid tier as long as support is included.
-        [00:00:31] Justin: Agreed. Decision: we launch with the mid tier, support bundled.
-        [00:00:40] Phil: I will send the final draft tomorrow morning.
-        [00:00:44] Justin: And I will update the pricing page by Thursday. We ship Friday.
+        [00:00:00] Alex: Morning. Goal today is locking the Q1 launch plan.
+        [00:00:12] Jordan: The pricing page is the only open item. I reviewed the numbers yesterday.
+        [00:00:25] Alex: I am comfortable with the mid tier as long as support is included.
+        [00:00:31] Jordan: Agreed. Decision: we launch with the mid tier, support bundled.
+        [00:00:40] Alex: I will send the final draft tomorrow morning.
+        [00:00:44] Jordan: And I will update the pricing page by Thursday. We ship Friday.
         """
         final class Outcome: @unchecked Sendable { var outcome: SummaryOutcome? }
         let box = Outcome()
@@ -882,10 +967,10 @@ enum SelfTest {
 
     static func runAskTest() -> Never {
         let entries = [
-            AskTranscript.Entry(channel: "Phil", t: 0, text: "Morning. Goal today is locking the Q1 launch plan."),
-            AskTranscript.Entry(channel: "Justin", t: 12, text: "The pricing page is the only open item. I reviewed the numbers yesterday."),
-            AskTranscript.Entry(channel: "Phil", t: 25, text: "I am comfortable with the mid tier as long as support is included."),
-            AskTranscript.Entry(channel: "Justin", t: 31, text: "Agreed. Decision: we launch with the mid tier, support bundled."),
+            AskTranscript.Entry(channel: "Alex", t: 0, text: "Morning. Goal today is locking the Q1 launch plan."),
+            AskTranscript.Entry(channel: "Jordan", t: 12, text: "The pricing page is the only open item. I reviewed the numbers yesterday."),
+            AskTranscript.Entry(channel: "Alex", t: 25, text: "I am comfortable with the mid tier as long as support is included."),
+            AskTranscript.Entry(channel: "Jordan", t: 31, text: "Agreed. Decision: we launch with the mid tier, support bundled."),
         ]
         let transcript = AskTranscript.build(entries: entries)
         print("INFO: ask transcript begin")
@@ -958,7 +1043,7 @@ enum SelfTest {
             var ok = n > 0 && segs.count == n && timed > 0
             var pass = "PASS: offline re-transcribe wrote timestamped segments to the database"
             if ok, #available(macOS 26.0, *) {
-                // macOS 26+ is Phil's actual engine (SpeechAnalyzer) and this
+                // macOS 26+ is Alex's actual engine (SpeechAnalyzer) and this
                 // test is the proof his saved-call recovery works: hold it to
                 // text coverage of the known script, tolerating 2 garbles on
                 // robotic `say` audio (same tolerance as the live test).
@@ -999,7 +1084,7 @@ enum SelfTest {
     /// Live SpeechAnalyzer path (macOS 26+) fed a controlled wav exactly the way
     /// the recording pipeline feeds it: chunked buffers through append(). The
     /// runners ship with Dictation DISABLED, so a PASS here proves the engine
-    /// transcribes without the Dictation setting - Phil's exact scenario.
+    /// transcribes without the Dictation setting - Alex's exact scenario.
     static func runAnalyzerTest() -> Never {
         guard let path = arg(after: "--analyzer-test") else {
             print("FAIL: --analyzer-test needs a wav path")
@@ -1138,42 +1223,118 @@ extension SelfTest {
         """.data(using: .utf8)!
         check("ignores drafts", Updater.parseRelease(draft) == nil)
 
-        // Swap script on fake bundles.
+        func checkedFeed(tag: String = "v1.2.3", digest: String? = String(repeating: "7", count: 64),
+                         location: String = "https://github.com/philwill801/cedarnotes/releases/download/v1.2.3/cedarnotes-v1.2.3.zip",
+                         duplicates: Bool = false, draft: Bool = false) -> UpdateFeedCandidate.Result {
+            let asset: [String:Any] = ["name":"cedarnotes-v1.2.3.zip", "browser_download_url":location,
+                                      "digest":digest.map { "sha256:" + $0 } as Any? ?? NSNull(), "size":4096]
+            let body: [String:Any] = ["tag_name":tag, "draft":draft,"prerelease":false,"assets":duplicates ? [asset,asset] : [asset]]
+            let bytes = (try? JSONSerialization.data(withJSONObject:body)) ?? Data()
+            return UpdateFeedCandidate.classify(bytes) { Updater.isNewer($0, than:"1.1.4") }
+        }
+        if case .ready(let build) = checkedFeed() {
+            check("official feed requires exact ZIP, SHA-256 and size", build.tag == "v1.2.3" && build.size == 4096 && build.sha256.count == 64)
+        } else { check("official feed requires exact ZIP, SHA-256 and size", false) }
+        check("official current or older release does not offer an install", checkedFeed(tag:"v1.1.3",digest:nil) == .notNewer)
+        for result in [checkedFeed(digest:nil),checkedFeed(location:"https://github.com/other/project/a.zip"),
+                       checkedFeed(duplicates:true),checkedFeed(draft:true)] {
+            if case .blocked = result { check("unverifiable feed asset blocked before update", true) }
+            else { check("unverifiable feed asset blocked before update", false) }
+        }
+        let safe = ["CedarNotes.app/", "CedarNotes.app/Contents/MacOS/CedarNotes"]
+        check("release ZIP layout is allowlisted", UpdateFeedCandidate.allowedZIPEntries(safe))
+        check("unexpected ZIP entries fail before unpack", !UpdateFeedCandidate.allowedZIPEntries(safe + ["other.txt"]))
+
+        // Use real signing and a disposable bundle, never a real user's grants.
         let fm = FileManager.default
         let dir = NSTemporaryDirectory() + "cedarnotes-upd-\(UUID().uuidString)"
-        func fake(_ path: String, _ marker: String) {
-            try? fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
-            try? marker.write(toFile: path + "/Contents/marker.txt", atomically: true, encoding: .utf8)
-        }
         let target = dir + "/Applications/CedarNotes.app"
         let newApp = dir + "/staged/CedarNotes.app"
-        fake(target, "old"); fake(newApp, "new")
+        func fixtureCommand(_ executable: String, _ arguments: [String]) throws -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = arguments
+            // Keep compiler/signing errors visible in the CI log.
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }
+        func fixture(_ path: String, _ marker: String, stable: Bool = true) -> Bool {
+            do {
+                try fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
+                try fm.createDirectory(atPath: path + "/Contents/Resources", withIntermediateDirectories: true)
+                let source = dir + "/fixture.c"
+                try "int main(void) { return 0; }".write(toFile: source, atomically: true, encoding: .utf8)
+                guard try fixtureCommand("/usr/bin/clang", [source, "-o", path + "/Contents/MacOS/CedarNotes"]) else {
+                    return false
+                }
+                let plist: [String: String] = ["CFBundleIdentifier": Updater.bundleId,
+                    "CFBundleExecutable": "CedarNotes", "CFBundlePackageType": "APPL"]
+                try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                    .write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
+                try marker.write(toFile: path + "/Contents/Resources/marker.txt", atomically: true, encoding: .utf8)
+                let requirement = "designated => identifier \"\(Updater.bundleId)\""
+                let args = ["--force", "--sign", "-"] + (stable ? ["-r=" + requirement] : []) + [path]
+                return try fixtureCommand("/usr/bin/codesign", args) &&
+                    fixtureCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", path])
+            } catch {
+                print("Unable to build signing fixture: \(error)")
+                return false
+            }
+        }
+        func runSwap(_ pid: Int32, checkingOld: Bool = false) -> Int32 {
+            let logPath = dir + "/update.log"
+            let script = Updater.swapScript(pid: pid, newApp: newApp, target: target, log: logPath)
+            let scriptPath = dir + "/swap.sh"
+            do {
+                try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+                let sh = Process()
+                sh.executableURL = URL(fileURLWithPath: "/bin/bash")
+                sh.arguments = [scriptPath]
+                sh.environment = ["CEDARNOTES_NO_OPEN": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+                try sh.run()
+                if checkingOld {
+                    sleep(1)
+                    let midway = try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)
+                    check("swap waits for the app to quit", midway == "old")
+                }
+                sh.waitUntilExit()
+                if sh.terminationStatus != 0 {
+                    print((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")
+                }
+                return sh.terminationStatus
+            } catch { return -1 }
+        }
+        let signedOld = fixture(target, "old")
+        let signedNew = fixture(newApp, "new")
+        check("fixtures signed", signedOld && signedNew)
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["2"]
         try? sleeper.run()
-        let logPath = dir + "/update.log"
-        let script = Updater.swapScript(pid: sleeper.processIdentifier, newApp: newApp, target: target, log: logPath)
-        let scriptPath = dir + "/swap.sh"
-        try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
-        let sh = Process()
-        sh.executableURL = URL(fileURLWithPath: "/bin/bash")
-        sh.arguments = [scriptPath]
-        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        let started = Date()
-        try? sh.run()
-        sleep(1)
-        let midway = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
-        check("swap waits for the app to quit", midway == "old", "marker=\(midway)")
-        sh.waitUntilExit()
-        let after = (try? String(contentsOfFile: target + "/Contents/marker.txt", encoding: .utf8)) ?? ""
-        check("swap replaced the app", after == "new" && sh.terminationStatus == 0,
-              "marker=\(after) rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
-        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
-        check("swap took the expected time", Date().timeIntervalSince(started) >= 1.5)
-        try? fm.removeItem(atPath: dir)
+        let verified = runSwap(sleeper.processIdentifier, checkingOld: true)
+        let after = try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)
+        check("swap replaced the app", after == "new" && verified == 0)
+        let signature = "/Contents/_CodeSignature/CodeResources"
+        let stagedSignature = try? Data(contentsOf: URL(fileURLWithPath: newApp + signature))
+        check("swap preserves packaged signature", stagedSignature != nil &&
+              stagedSignature == (try? Data(contentsOf: URL(fileURLWithPath: target + signature))))
+        let installedBinary = try? Data(contentsOf: URL(fileURLWithPath: target + "/Contents/MacOS/CedarNotes"))
+        check("swap preserves signed executable bytes", installedBinary != nil &&
+              installedBinary == (try? Data(contentsOf: URL(fileURLWithPath: newApp + "/Contents/MacOS/CedarNotes"))))
+        let previous = target + ".cedarnotes-rollback/CedarNotes.app/Contents/Resources/marker.txt"
+        check("old signed app retained without a new app health signal",
+              (try? String(contentsOfFile: previous, encoding: .utf8)) == "old")
+        check("second update cannot clobber the rollback app", runSwap(sleeper.processIdentifier) != 0 &&
+              (try? String(contentsOfFile: previous, encoding: .utf8)) == "old")
+        try? fm.removeItem(atPath: newApp)
+        check("fixture with different designated requirement signed", fixture(newApp, "other", stable: false))
+        check("swap refuses nonmatching signature and leaves installed app alone",
+              runSwap(sleeper.processIdentifier) != 0 &&
+              (try? String(contentsOfFile: target + "/Contents/Resources/marker.txt", encoding: .utf8)) == "new")
 
-        check("current version readable", Updater.currentVersion != "unknown" || true)
+        try? fm.removeItem(atPath: dir)
+        check("current version readable", Updater.currentVersion != "unknown")
 
         check("call detected: asks first by default", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: false) == .showPrompt)
         check("call detected: no second prompt while one is open", decideOnDetectedCall(askFirst: true, declinedThisCall: false, promptShowing: true) == .wait)
@@ -1181,8 +1342,14 @@ extension SelfTest {
         check("call detected: old auto-start when asking is off", decideOnDetectedCall(askFirst: false, declinedThisCall: false, promptShowing: false) == .autoStart)
 
         let swap = Updater.swapScript(pid: 1, newApp: "/tmp/a", target: "/tmp/b", log: "/tmp/l")
-        check("update re-signs with fixed requirement", swap.contains("-r='designated => identifier \"com.cedarnotes.app\"'"))
-        check("update only resets permissions for old hash-signed builds", swap.contains("STABLE_OLD") && swap.contains("!= \"yes\""))
+        check("swap never re-signs or resets privacy grants", !swap.contains("tccutil") && !swap.contains("--sign"))
+        check("unrecognized grant is not shown as authorized",
+              PermissionCheck.screenStatus(granted: false, shareableDisplay: true) == .unrecognized)
+        check("enabled grant without a display is a readiness issue, never a reset target",
+              PermissionCheck.screenStatus(granted: true, shareableDisplay: false) == .unavailable &&
+              !PermissionItem.Status.unavailable.canResetGrant && !PermissionItem.Status.unavailable.needsGrant)
+        check("grant and shareable display are both required for screen readiness",
+              PermissionCheck.screenStatus(granted: true, shareableDisplay: true) == .working)
         let permBox = Box<[PermissionItem]>()
         let permSem = DispatchSemaphore(value: 0)
         Task.detached { permBox.value = await PermissionCheck.run(); permSem.signal() }
@@ -1222,14 +1389,14 @@ extension SelfTest {
         let call = """
         [00:00:00] Others: So we met with the CEO and I just sent her the pilot agreement for the pharmacy chain.
         [00:00:12] Others: We are already under contract with her and we had to flesh out some data sharing restrictions.
-        [00:00:30] Phil: I will send the final pricing draft tomorrow morning to the whole team.
+        [00:00:30] Alex: I will send the final pricing draft tomorrow morning to the whole team.
         [00:00:44] Others: We agreed to launch with the mid tier and support bundled in the pilot.
         [00:00:50] Others: Yeah.
         """
         let basicText = Summarizer.basicSummary(transcript: call, reason: "test")
         let u = basicText.uppercased()
         check("fallback summary has all sections", u.contains("SUMMARY") && u.contains("DECISIONS") && u.contains("ACTION ITEMS") && Summarizer.isBasic(basicText))
-        check("fallback finds the action item and decision", basicText.contains("[Phil]") && u.contains("AGREED"), basicText)
+        check("fallback finds the action item and decision", basicText.contains("[Alex]") && u.contains("AGREED"), basicText)
         print("INFO: fallback sample:\n\(basicText)")
         print(failures == 0 ? "UPDATER TEST PASSED" : "UPDATER TEST FAILED (\(failures))")
         fflush(stdout)
@@ -1237,11 +1404,68 @@ extension SelfTest {
     }
 }
 
+extension SelfTest {
+    /// Check the existing library and preferences after replacing the app bundle.
+    /// The workflow seeds a temporary library with the published build.
+    static func runMigrationDataCheck() -> Never {
+        guard ProcessInfo.processInfo.environment["CEDARNOTES_DB_DIR"] != nil else {
+            print("FAIL: migration check requires an isolated fixture library")
+            exit(1)
+        }
+        // This process only runs a disposable migration probe and exits. File-
+        // based Keychain can put up its own unlock/ACL UI in headless sessions.
+        // Do not install this process-wide setting on the production UI path.
+        guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+            print("FAIL: could not disable Keychain UI in the isolated probe")
+            exit(1)
+        }
+        let meetings = Database.shared.meetings()
+        let segmentCount = meetings.reduce(0) { $0 + Database.shared.segments(meetingId: $1.id).count }
+        let expectedAudio = Data("synthetic recording marker".utf8)
+        let audio = try? Data(contentsOf: Database.storageDirectory().appendingPathComponent("audio/migration-fixture.wav"))
+        let prefs = UserDefaults(suiteName: "com.cedarnotes.app")
+        let checks = [
+            ("existing encrypted library and transcripts are readable", meetings.count == 4 && segmentCount > 0),
+            ("recording file remains byte-for-byte intact", audio == expectedAudio),
+            ("recording preferences retained", prefs?.object(forKey: "askBeforeRecording") as? Bool == false &&
+                prefs?.object(forKey: "autoDetect") as? Bool == false),
+        ]
+        for (name, pass) in checks { print("\(pass ? "PASS" : "FAIL"): \(name)") }
+        exit(checks.allSatisfy { $0.1 } ? 0 : 1)
+    }
+}
+
 // MARK: - --updater-install-test ZIP TARGET.app
-// Runs the same steps the in-app "Update now" runs after the download, on a real
-// release zip and a real older app: unpack with ditto, find the app, check bundle id
+// CLI fixture only. Uses a release ZIP and a disposable copy of an older app:
+// unpack with ditto, find the app, check bundle id
 // and that it is newer than TARGET, then run the swap script with a sleeping "app".
 extension SelfTest {
+    static func runVerifiedUpdateArchiveQA(zip: String, sha: String) -> Never {
+        let fm = FileManager.default, env = ProcessInfo.processInfo.environment
+        guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
+              let runTemp = env["RUNNER_TEMP"], zip.hasPrefix(runTemp + "/"), sha.count == 64 else { exit(2) }
+        let url = URL(fileURLWithPath: zip)
+        let scratch = URL(fileURLWithPath: runTemp).appendingPathComponent("cedar-archive-check-\(UUID().uuidString)", isDirectory: true)
+        var passed = false
+        do {
+            try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let count = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+            let fixture = UpdateFeedCandidate.Build(tag:"v1.1.4",version:"1.1.4",url:UpdateFeedCandidate.feed,sha256:sha,size:count)
+            let bad = UpdateFeedCandidate.Build(tag:"v1.1.4",version:"1.1.4",url:UpdateFeedCandidate.feed,sha256:String(repeating:"0",count:64),size:count)
+            let refused = !UpdateFeedCandidate.verifiedAsset(url,build:bad)
+            print("UPDATE_ARCHIVE_QA wrong_hash_refused=\(refused)")
+            let placed = try UpdateFeedCandidate.prepare(url, build:fixture, out:scratch)
+            passed = refused && placed.lastPathComponent == "CedarNotes.app"
+        } catch {
+            if let category = error as? UpdateFeedCandidate.Failure {
+                print("UPDATE_ARCHIVE_QA preflight_category=\(category)")
+            } else { print("UPDATE_ARCHIVE_QA preflight_category=io") }
+        }
+        try? fm.removeItem(at: scratch)
+        print("UPDATE_ARCHIVE_QA production_preflight_accepted_exact_fixture=\(passed)")
+        exit(passed ? 0 : 1)
+    }
+
     @MainActor
     static func runUpdaterInstallTest(zip: String, target: String) -> Never {
         var failures = 0
@@ -1281,14 +1505,26 @@ extension SelfTest {
         let sh = Process()
         sh.executableURL = URL(fileURLWithPath: "/bin/bash")
         sh.arguments = [scriptPath]
-        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "CEDARNOTES_NO_TCC": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
+        sh.environment = ["CEDARNOTES_NO_OPEN": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
         try? sh.run()
         sh.waitUntilExit()
         let after = NSDictionary(contentsOf: URL(fileURLWithPath: target).appendingPathComponent("Contents/Info.plist"))
         check("installed app is now the new version", after?["CFBundleShortVersionString"] as? String == newV && sh.terminationStatus == 0,
               "rc=\(sh.terminationStatus) log=\((try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "")")
         check("installed binary is executable", fm.isExecutableFile(atPath: target + "/Contents/MacOS/CedarNotes"))
-        check("old copy cleaned up", !fm.fileExists(atPath: target + ".old-update"))
+        let installedURL = URL(fileURLWithPath: target)
+        let bits = "Contents/MacOS/CedarNotes"
+        let packed = try? Data(contentsOf: newApp.appendingPathComponent(bits))
+        check("verified release signature is intact after install",
+              (try? Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", target])) == 0 &&
+              packed != nil && packed == (try? Data(contentsOf: installedURL.appendingPathComponent(bits))))
+        let tempPrefix = installedURL.lastPathComponent + ".update."
+        let leftovers = try? fm.contentsOfDirectory(atPath: installedURL.deletingLastPathComponent().path)
+        check("staging directory is cleaned up", leftovers?.contains(where: { $0.hasPrefix(tempPrefix) }) == false)
+        let previous = UpdateSwapScript.rollbackFolder(for: installedURL).appendingPathComponent("CedarNotes.app")
+        check("signed previous app remains available before library health is known",
+              FileManager.default.fileExists(atPath: previous.path) &&
+              (try? Updater.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", previous.path])) == 0)
         print(failures == 0 ? "SELFTEST: ALL PASSED" : "SELFTEST: \(failures) CHECK(S) FAILED")
         exit(failures == 0 ? 0 : 1)
     }
