@@ -85,16 +85,17 @@ enum FollowUpPlus {
     static func tests() -> [(String, Bool)] {
         let guests = [PrepPerson(name: "Sam Lee", email: "sam@outside.example")]
         let summary = "SUMMARY\n- We agreed on pricing.\n- Timeline is tight.\n- Third thing.\n- Fourth thing.\n- Fifth thing.\nACTION ITEMS\n- [Alex] send the contract\n- [Sam] share the data room\n- review the deck"
-        let base = PrepLogic.followUpDraft(meetingTitle: "Acme", date: Date(timeIntervalSince1970: 0), guests: guests, allAttendees: guests, summary: summary, myName: "Alex")
+        let fixtureName = "Alex"
+        let base = PrepLogic.followUpDraft(meetingTitle: "Acme", date: Date(timeIntervalSince1970: 0), guests: guests, allAttendees: guests, summary: summary, myName: fixtureName)
         let v = FollowUpVoice(greeting: "Hey", closing: "Shout if anything is off.", signoff: "Cheers,", brief: true)
-        let out = apply(v, to: base, myName: "Alex")
-        let none = apply(FollowUpVoice(greeting: "Hi", closing: "", signoff: "Thanks,", brief: false), to: base, myName: "Alex")
+        let out = apply(v, to: base, myName: fixtureName)
+        let none = apply(FollowUpVoice(greeting: "Hi", closing: "", signoff: "Thanks,", brief: false), to: base, myName: fixtureName)
         let t = todos(summary: summary, myName: "Alex Reed")
         let txt = todoText(t, title: "Acme")
         return [
-            ("FollowUp: greeting, closing and sign-off use my words", out.body.hasPrefix("Hey Sam,") && out.body.contains("Shout if anything is off.") && out.body.hasSuffix("Cheers,\nPhil") && !out.body.contains("Let me know if I missed")),
+            ("FollowUp: greeting, closing and sign-off use my words", out.body.hasPrefix("Hey Sam,") && out.body.contains("Shout if anything is off.") && out.body.hasSuffix("Cheers,\n\(fixtureName)") && !out.body.contains("Let me know if I missed")),
             ("FollowUp: brief keeps three recap bullets", out.body.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.count == 3 + 3),
-            ("FollowUp: empty closing removes the line; default voice changes nothing else", !none.body.contains("missed anything") && none.body.hasPrefix("Hi Sam,") && none.body.hasSuffix("Thanks,\nPhil")),
+            ("FollowUp: empty closing removes the line; default voice changes nothing else", !none.body.contains("missed anything") && none.body.hasPrefix("Hi Sam,") && none.body.hasSuffix("Thanks,\n\(fixtureName)")),
             ("FollowUp: to-dos split mine from others by owner tag", t.mine == ["send the contract", "review the deck"] && t.others == ["Sam: share the data room"]),
             ("FollowUp: to-do text lists mine as checkboxes and others as waiting", txt.contains("[ ] send the contract") && txt.contains("Waiting on others") && txt.contains("- Sam: share the data room")),
             ("FollowUp: the draft is a Mail draft link, never a send", PrepLogic.mailtoURL(to: out.to, subject: out.subject, body: out.body)?.scheme == "mailto"),

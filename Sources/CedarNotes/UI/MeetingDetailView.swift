@@ -12,6 +12,9 @@ struct MeetingDetailView: View {
     @State private var copied = false
     @State private var reliableAudioRows: Set<Int64> = []
     @StateObject private var quotePlayer = AudioPlayer()
+    @State private var anonymousLabels: [Int64: String] = [:]
+    @State private var anonymousPreviewMessage = ""
+    @State private var anonymousPreviewTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -31,7 +34,8 @@ struct MeetingDetailView: View {
                     }
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(segments) { segment in
-                            TranscriptRow(segment: segment, playQuote: reliableAudioRows.contains(segment.id) ? {
+                            TranscriptRow(segment: segment, previewSpeaker: segment.channel == "Others" ? anonymousLabels[segment.id] : nil,
+                                          playQuote: reliableAudioRows.contains(segment.id) ? {
                                 quotePlayer.playAt(meetingID: meeting.id, seconds: segment.t)
                             } : nil)
                         }
@@ -91,12 +95,28 @@ struct MeetingDetailView: View {
                     if meeting.id == currentRecordingId { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
                 }
             }
+            if quotePlayer.quoteStatus != nil || quotePlayer.playing != nil {
+                HStack(spacing: 8) {
+                    Text(quotePlayer.quoteStatus ?? "Playing quote audio")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("quotePlaybackStatus")
+                    Spacer()
+                    Button(quotePlayer.playing != nil ? "Stop" : "Dismiss", action: quotePlayer.stop)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 20).padding(.vertical, 5)
+            }
             Divider()
             askSection
         }
         .onExitCommand { if meeting.id != currentRecordingId { leaveNote() } }
         .onAppear(perform: reload)
-        .onDisappear { quotePlayer.stop() }
+        .onDisappear {
+            quotePlayer.stop()
+            anonymousPreviewTask?.cancel()
+            anonymousPreviewTask = nil
+        }
         .onChange(of: processing) { _, _ in reload() }
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
             if meeting.id == currentRecordingId || state.workingOnMeeting.contains(meeting.id) {
@@ -129,6 +149,25 @@ struct MeetingDetailView: View {
             }
         } message: {
             Text("Applies to this meeting's transcript.")
+        }
+    }
+
+    private func previewAnonymousSpeakers() {
+        guard anonymousPreviewTask == nil else { return }
+        let id = meeting.id
+        let original = segments
+        anonymousLabels = [:]
+        anonymousPreviewMessage = "Checking saved system audio on this Mac…"
+        anonymousPreviewTask = Task { @MainActor in
+            let outcome = await AnonymousSpeakerPreview.run(meetingID: id, segments: original)
+            guard !Task.isCancelled else { return }
+            anonymousPreviewTask = nil
+            let now = Database.shared.segments(meetingId: id)
+            let textByID = Dictionary(now.filter { $0.channel == "Others" }.map { ($0.id, $0.text) }, uniquingKeysWith: { a, _ in a })
+            anonymousLabels = outcome.labels.filter { entry in
+                original.first(where: { $0.id == entry.key })?.text == textByID[entry.key] && textByID[entry.key] != nil
+            }
+            anonymousPreviewMessage = outcome.message
         }
     }
 
@@ -302,6 +341,17 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let note = state.speakerTagNotice[meeting.id] {
                 Text(note).font(.caption).foregroundStyle(.orange)
+            }
+
+            if meeting.status == "done", !RecordedAudioSource.supportsQuotePlayback(meeting.appName),
+               SpeakerSplitter.isReady(), segments.contains(where: { $0.channel == "Others" }) {
+                Button("Preview anonymous speakers", action: previewAnonymousSpeakers)
+                    .disabled(processing || anonymousPreviewTask != nil || currentRecordingId != nil)
+                    .accessibilityIdentifier("previewAnonymousSpeakers")
+                if !anonymousPreviewMessage.isEmpty {
+                    Text(anonymousPreviewMessage).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("anonymousSpeakerPreviewStatus")
+                }
             }
 
             if meeting.status != "recording", !SpeakerSplitter.isReady(), segments.contains(where: { $0.channel == "Others" }) {
@@ -529,13 +579,15 @@ private struct TranscriptRow: View {
     let text: String
     var live: Bool = false
     var playQuote: (() -> Void)?
+    var previewSpeaker: String?
 
-    init(segment: Segment, playQuote: (() -> Void)? = nil) {
+    init(segment: Segment, previewSpeaker: String? = nil, playQuote: (() -> Void)? = nil) {
         self.channel = segment.channel
         self.t = segment.t
         self.text = segment.text
         self.live = false
         self.playQuote = playQuote
+        self.previewSpeaker = previewSpeaker
     }
 
     init(channel: String, t: TimeInterval?, text: String, live: Bool) {
@@ -544,6 +596,7 @@ private struct TranscriptRow: View {
         self.text = text
         self.live = live
         self.playQuote = nil
+        self.previewSpeaker = nil
     }
 
     var body: some View {
@@ -554,6 +607,9 @@ private struct TranscriptRow: View {
                     Text(channel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CedarTheme.speakerColor(channel))
+                    if let previewSpeaker {
+                        Text("Preview: \(previewSpeaker)").font(.caption2).foregroundStyle(.secondary)
+                    }
                     if let t, let playQuote {
                         Button(action: playQuote) { Label(Database.formatClock(t), systemImage: "play.circle") }
                             .buttonStyle(.plain)

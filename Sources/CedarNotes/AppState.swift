@@ -113,11 +113,13 @@ final class AppState: ObservableObject {
         LaunchLog.log("AppState init: warming database on a background thread")
         libraryOpenLane.async { [weak self] in
             let ready = Database.shared.isOpen
+            let restorePending = !ready && FreshRestoreJournal.isPending(for: Database.storageDirectory())
             LaunchLog.log("Database warmup returned (open: \(ready))")
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.startupLibraryPhase = self.startupLibraryPhase.didFinish(opened: ready)
                 self.statusLine = ""
+                if restorePending { self.recoveryUnlockProblem = BackupContents.Failure.restoreInterrupted.localizedDescription }
                 if self.startupLibraryReady { self.didOpenLibrary() }
             }
         }
@@ -138,7 +140,7 @@ final class AppState: ObservableObject {
     func tryOriginalKeychainForRecovery() {
         startRecovery(message: "Waiting for macOS Keychain. If a prompt appears, it is from macOS, not CedarNotes.",
                       failure: "The original Keychain key could not open this library. The library, recovery copy and Keychain item were not replaced.",
-                      key: DatabaseKey.readOriginalForRecovery)
+                      key: { DatabaseKey.readOriginalForRecovery(allowAuthenticationUI: true) })
     }
 
     private func startRecovery(message: String, failure: String, key: @escaping @Sendable () -> [UInt8]?) {
@@ -228,17 +230,15 @@ final class AppState: ObservableObject {
                 // Recover existing standard capture audio only if it authenticates.
                 let parts = AudioParts.parts(meetingId: m.id, in: Database.audioDirectory())
                 let lastRow = Database.shared.segments(meetingId: m.id).map { $0.t }.max()
-                let frames = await Task.detached(priority: .utility) {
-                    parts.reduce(0) { sum, part in
-                        guard let count = try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: part)) else { return sum }
-                        return sum + count
+                let scan = await Task.detached(priority: .utility) {
+                    InterruptedAudioRecovery.inspect(parts.map(\.lastPathComponent), meetingID: m.id) { i in
+                        try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: parts[i]))
                     }
                 }.value
-                if frames > 0 {
-                    self.captureNotices[m.id] = "Recovered encrypted system audio. The last unfinished part may be missing."
-                }
+                self.captureNotices[m.id] = scan.notice
                 let fallback = DurationFix.endForUnfinished(started: m.startedAt, lastSegmentT: lastRow)
-                Database.shared.setEnded(id: m.id, at: max(fallback, m.startedAt.addingTimeInterval(Double(frames)/16000)))
+                // Verified frame count is only a lower bound, not proof of a complete recording.
+                Database.shared.setEnded(id: m.id, at: max(fallback, m.startedAt.addingTimeInterval(Double(scan.verifiedFrames) / 16000)))
                 let wav = Database.audioDirectory().appendingPathComponent("meeting-\(m.id).wav")
                 if FileManager.default.fileExists(atPath: wav.path), !FileManager.default.fileExists(atPath: AudioVault.encryptedURL(for: wav).path) {
                     _ = AudioVault.encrypt(at: wav)

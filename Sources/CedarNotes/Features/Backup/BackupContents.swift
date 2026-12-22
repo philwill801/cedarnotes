@@ -16,7 +16,7 @@ struct BackupContents: Codable {
     static let maximumArchiveBytes = 360 * 1024 * 1024
 
     enum Failure: LocalizedError {
-        case unsupported, invalid, tooLarge, libraryExists, keyFailure, invalidDatabase, changedArchive
+        case unsupported, invalid, tooLarge, libraryExists, keyFailure, invalidDatabase, changedArchive, restoreInterrupted
         var errorDescription: String? {
             switch self {
             case .unsupported: return "This backup format is not supported."
@@ -26,6 +26,7 @@ struct BackupContents: Codable {
             case .keyFailure: return "The library key could not be accessed safely."
             case .invalidDatabase: return "The backup database did not reopen with its key."
             case .changedArchive: return "The backup changed after review. Nothing was restored."
+            case .restoreInterrupted: return "An earlier restore did not finish. Keep your backup and recovery key. CedarNotes will not create a blank library or remove a key while this is unresolved."
             }
         }
     }

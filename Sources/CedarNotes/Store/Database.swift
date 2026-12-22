@@ -41,6 +41,10 @@ final class Database {
         LaunchLog.log("Database init: open")
         let dir = Database.storageDirectory()
         guard case .absent = LibraryRecovery.configuration(in: dir) else { return }
+        if FreshRestoreJournal.isPending(for: dir) {
+            openPendingRestoreIfVerified(in: dir)
+            return
+        }
         if FileManager.default.fileExists(atPath: UpdateSwapScript.rollbackFolder(for: Bundle.main.bundleURL).path) {
             // A future in-app swap left the previous app on disk. A new build
             // may open a verified encrypted library, but cannot create a store
@@ -56,6 +60,10 @@ final class Database {
         guard let key = DatabaseKey.loadOrCreate() else {
             LaunchLog.log("database key unavailable; refusing to open the database unencrypted")
             db = nil
+            return
+        }
+        if FreshRestoreJournal.isPending(for: dir) {
+            openPendingRestoreIfVerified(in: dir)
             return
         }
         let existed = FileManager.default.fileExists(atPath: path)
@@ -100,6 +108,18 @@ final class Database {
         return true
     }
 
+    private func openPendingRestoreIfVerified(in dir: URL) {
+        let file = dir.appendingPathComponent("cedarnotes.sqlite")
+        // A durable-looking target may be a completed rename with only marker
+        // cleanup pending. It still needs the original Keychain key and a
+        // read-only encrypted DB verification before any read-write open.
+        guard FileManager.default.fileExists(atPath: file.path),
+              let key = DatabaseKey.readOriginalForRecovery(), openRecoveredLibrary(using: key) else {
+            LaunchLog.log("Restore startup held; no verified installed library")
+            return
+        }
+    }
+
     private func finishOpen(using key: [UInt8]) {
         openedEncryptionKey = key
         DatabaseKey.cacheVerifiedSessionKey(key)
@@ -120,6 +140,7 @@ final class Database {
     static func canCreateLibraryKey() -> Bool { canCreateLibraryKey(in: storageDirectory()) }
 
     static func canCreateLibraryKey(in dir: URL) -> Bool {
+        guard !FreshRestoreJournal.isPending(for: dir) else { return false }
         let file = dir.appendingPathComponent("cedarnotes.sqlite")
         do {
             // attributesOfItem does not silently collapse filesystem errors

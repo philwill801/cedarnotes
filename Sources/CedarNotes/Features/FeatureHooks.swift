@@ -157,10 +157,14 @@ enum FeatureTests {
         out += PreBrief.tests().map { ("Prep: " + $0.0, $0.1) }
         out += ResumeTests.run().map { ("Capture: " + $0.0, $0.1) }
         out += AudioParts.tests().map { ("Audio: " + $0.0, $0.1) }
+        out += InterruptedAudioRecovery.tests().map { ("Audio: " + $0.0, $0.1) }
+        out += QuoteAudioClock.verifiedPartTests().map { ("Audio: " + $0.0, $0.1) }
         out += ImageAttachments.tests().map { ("Attachments: " + $0.0, $0.1) }
         out += MeetingDetector.detectorTests().map { ($0.0, $0.1) }
         out += SplitTests.run().map { ("Capture: " + $0.0, $0.1) }
+        out += AnonymousAnchorPolicy.tests().map { ("Speaker preview: " + $0.0, $0.1) }
         out += DealMemo.tests().map { ("Deals: " + $0.0, $0.1) }
+        out += DealTimeline.decisionTests().map { ("Deals: " + $0.0, $0.1) }
         out += FollowUpPlus.tests().map { ("Prep: " + $0.0, $0.1) }
         out += VoiceMemory.tests().map { ("People: " + $0.0, $0.1) }
         out += Commitments.tests().map { ("Commitments: " + $0.0, $0.1) }

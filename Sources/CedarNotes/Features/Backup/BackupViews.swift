@@ -191,6 +191,9 @@ enum BackupFilePanels {
               ProcessInfo.processInfo.environment["CEDARNOTES_DB_DIR"] == nil else { return }
         let target = Database.storageDirectory()
         guard !FileManager.default.fileExists(atPath: target.path) else { alert("A library already exists. No files were changed."); return }
+        guard !FreshRestoreJournal.isPending(for: target) else {
+            alert(BackupContents.Failure.restoreInterrupted.localizedDescription); return
+        }
         guard let source = choose() else { return }
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 25))
         let prompt = NSAlert(); prompt.messageText = "Verify library backup"; prompt.accessoryView = field

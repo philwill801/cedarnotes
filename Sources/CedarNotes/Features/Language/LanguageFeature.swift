@@ -336,7 +336,7 @@ enum LanguageTests {
         // --- Vocabulary bias list ---
         LanguageStore.addVocabulary("ZZ Test Park")
         LanguageStore.addVocabulary("ZZ Test Exampleco")
-        LanguageStore.addVocabulary("zz test jory") // duplicate, different case
+        LanguageStore.addVocabulary("zz test park") // duplicate, different case
         let bias = LanguageStore.contextualStrings()
         r.append(("vocabulary bias list built, trimmed and deduped",
                   bias == ["ZZ Test Park", "ZZ Test Exampleco"]))

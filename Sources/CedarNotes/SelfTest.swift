@@ -1440,6 +1440,7 @@ extension SelfTest {
 // unpack with ditto, find the app, check bundle id
 // and that it is newer than TARGET, then run the swap script with a sleeping "app".
 extension SelfTest {
+    @MainActor
     static func runVerifiedUpdateArchiveQA(zip: String, sha: String) -> Never {
         let fm = FileManager.default, env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
@@ -1450,8 +1451,9 @@ extension SelfTest {
         do {
             try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let count = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-            let fixture = UpdateFeedCandidate.Build(tag:"v1.1.4",version:"1.1.4",url:UpdateFeedCandidate.feed,sha256:sha,size:count)
-            let bad = UpdateFeedCandidate.Build(tag:"v1.1.4",version:"1.1.4",url:UpdateFeedCandidate.feed,sha256:String(repeating:"0",count:64),size:count)
+            let version = Updater.currentVersion
+            let fixture = UpdateFeedCandidate.Build(tag:"v\(version)",version:version,url:UpdateFeedCandidate.feed,sha256:sha,size:count)
+            let bad = UpdateFeedCandidate.Build(tag:"v\(version)",version:version,url:UpdateFeedCandidate.feed,sha256:String(repeating:"0",count:64),size:count)
             let refused = !UpdateFeedCandidate.verifiedAsset(url,build:bad)
             print("UPDATE_ARCHIVE_QA wrong_hash_refused=\(refused)")
             let placed = try UpdateFeedCandidate.prepare(url, build:fixture, out:scratch)

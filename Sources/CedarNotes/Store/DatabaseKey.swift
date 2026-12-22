@@ -32,13 +32,15 @@ enum DatabaseKey {
          kSecAttrAccount as String: account]
     }
 
-    private static func lookup() -> LibraryKeyResolution.Lookup {
+    private static func lookup(allowAuthenticationUI: Bool = false) -> LibraryKeyResolution.Lookup {
         var query = itemQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        // Quiet startup must not invite interaction. The explicit recovery button may
+        // display macOS authentication, but still performs a read of this item only.
+        query[kSecUseAuthenticationUI as String] = allowAuthenticationUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail
         var result: CFTypeRef?
-        LaunchLog.log("library key: lookup entered")
+        LaunchLog.log("library key: lookup entered (explicit authentication UI allowed: \(allowAuthenticationUI))")
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         LaunchLog.log("library key: lookup returned status \(status)")
         if status == errSecItemNotFound { return .missing }
@@ -61,10 +63,10 @@ enum DatabaseKey {
         return .failed
     }
 
-    /// Explicit app recovery can ask macOS for the original item, without the
-    /// new-library creation policy, secret input, or changes to the item.
-    static func readOriginalForRecovery() -> [UInt8]? {
-        LibraryKeyResolution.existing(lookup())
+    /// Recovery only reads the original item. The background rollback verification is quiet;
+    /// pass true solely in response to the user asking to try macOS Keychain in the recovery UI.
+    static func readOriginalForRecovery(allowAuthenticationUI: Bool = false) -> [UInt8]? {
+        LibraryKeyResolution.existing(lookup(allowAuthenticationUI: allowAuthenticationUI))
     }
 
     /// Return no key if lookup was denied, corrupt, or inconclusive. A new key
@@ -72,7 +74,7 @@ enum DatabaseKey {
     static func loadOrCreate() -> [UInt8]? {
         if let key = sessionKey() { return key }
         guard case .absent = LibraryRecovery.configuration(in: Database.storageDirectory()) else { return nil }
-        return LibraryKeyResolution.resolve(lookup: lookup,
+        return LibraryKeyResolution.resolve(lookup: { lookup() },
             mayCreate: Database.canCreateLibraryKey,
             generate: {
                 var key = [UInt8](repeating: 0, count: 32)

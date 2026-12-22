@@ -4,7 +4,7 @@ struct DealTimelineSection: View {
     @EnvironmentObject private var state: AppState
     let meeting: Meeting
     @State private var selected = ""
-    @State private var draft = ""
+    @State private var drafts = ProjectDecisionDrafts()
     @State private var decisions: [ProjectDecision] = []
     @State private var status = ""
 
@@ -29,19 +29,39 @@ struct DealTimelineSection: View {
     private func reload() {
         decisions = folder.flatMap { FeatureKV.getJSON("decisions", "folder." + $0.id, as: [ProjectDecision].self) } ?? []
     }
-    private func add() {
-        guard let folder, callList.contains(where: { $0.id == meeting.id }),
-              let new = DealTimeline.confirmedDecision(draft, meetingID: meeting.id) else { return }
-        let key = "folder." + folder.id
+    private func draft<T>(_ scope: ProjectDecisionDrafts.Scope,
+                          _ field: WritableKeyPath<ProjectDecisionDrafts.Input, T>) -> Binding<T> {
+        Binding(get: { drafts[scope][keyPath: field] }, set: { drafts[scope][keyPath: field] = $0 })
+    }
+    private func add(in scope: ProjectDecisionDrafts.Scope) {
+        guard folder?.id == scope.folderID, meeting.id == scope.meetingID else { return }
+        let members = LibraryStore.meetingIds(in: scope.folderID)
+        let eligible = Set(DealTimeline.calls(state.meetings, members: members).map(\.id))
+        let key = "folder." + scope.folderID
         var current = FeatureKV.getJSON("decisions", key, as: [ProjectDecision].self) ?? []
+        let input = drafts[scope]
+        guard let new = DealTimeline.confirmedDecision(input.text, meetingID: scope.meetingID,
+                                                      reason: input.reason, supersedes: input.supersedes,
+                                                      prior: current, permittedSourceIDs: eligible) else {
+            status = "This decision could not be saved for the selected deal. Check the source call and prior decision. Your draft is still here."
+            return
+        }
         current.append(new)
         FeatureKV.setJSON("decisions", key, current)
         reload()
-        if decisions.contains(where: { $0.id == new.id }) { draft = ""; status = "Decision recorded with this call as its source." }
-        else { status = "Decision couldn't be saved. Your text is still here." }
+        if decisions.contains(where: { $0.id == new.id }) {
+            drafts.clear(scope)
+            status = "Decision recorded with this call as its source."
+        } else {
+            status = "Decision couldn't be saved. Your draft is still here."
+        }
     }
     var body: some View {
         if let folder, meeting.status == "done" {
+            let scope = ProjectDecisionDrafts.Scope(folderID: folder.id, meetingID: meeting.id)
+            let prior = currentDecisions
+            let replaced = Set(prior.compactMap(\.supersedes))
+            let selectable = prior.filter { !replaced.contains($0.id) }
             DisclosureGroup("Diligence timeline and decisions") {
                 VStack(alignment: .leading, spacing: 8) {
                     if folders.count > 1 {
@@ -60,13 +80,27 @@ struct DealTimelineSection: View {
                     Divider()
                     Text("Confirmed decisions").font(.subheadline.weight(.semibold))
                     if currentDecisions.isEmpty { Text("No decisions recorded yet.").foregroundStyle(.secondary) }
-                    ForEach(currentDecisions) { d in
+                    ForEach(prior) { d in
                         Text(d.text).textSelection(.enabled)
+                        if let why = d.reason { Text("Reason: \(why)").font(.caption).foregroundStyle(.secondary) }
+                        if replaced.contains(d.id) { Text("Superseded").font(.caption).foregroundStyle(.secondary) }
+                        if let replaces = d.supersedes, let earlier = prior.first(where: { $0.id == replaces }) {
+                            Button("Previous decision's source call") { state.selectedMeetingId = earlier.meetingID }.buttonStyle(.link)
+                        }
                         Button("Source call") { state.selectedMeetingId = d.meetingID }.buttonStyle(.link)
                     }
-                    TextField("Decision confirmed in this call", text: $draft)
+                    TextField("Decision confirmed in this call", text: draft(scope, \.text))
                         .textFieldStyle(.roundedBorder)
-                    Button("Record decision", action: add).disabled(DealTimeline.confirmedDecision(draft, meetingID: meeting.id) == nil)
+                    TextField("Reason (optional)", text: draft(scope, \.reason))
+                        .textFieldStyle(.roundedBorder)
+                    if !selectable.isEmpty || drafts[scope].supersedes != nil {
+                        Picker("Replaces", selection: draft(scope, \.supersedes)) {
+                            Text("No prior decision").tag(UUID?.none)
+                            ForEach(selectable) { decision in Text(decision.text).tag(Optional(decision.id)) }
+                        }
+                    }
+                    Button(drafts[scope].supersedes == nil ? "Record decision" : "Record replacement", action: { add(in: scope) })
+                        .disabled(drafts[scope].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
                     if !currentCommitments.isEmpty {
                         Divider()

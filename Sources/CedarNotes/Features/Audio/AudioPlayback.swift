@@ -42,8 +42,11 @@ enum AudioParts {
 @MainActor
 final class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var playing: URL?
+    @Published private(set) var quoteStatus: String?
     private var player: AVAudioPlayer?
     private var quoteTask: Task<Void, Never>?
+    private typealias QuoteResult = Result<QuoteAudioClock.VerifiedPart<Data>, QuoteAudioClock.PlayFailure>
+    private var quoteVerification: Task<QuoteResult, Never>?
 
     func toggle(_ wav: URL) {
         if playing == wav { stop(); return }
@@ -67,32 +70,46 @@ final class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     /// Do not jump to the wrong line if audio is missing or unreadable.
     func playAt(meetingID: Int64, seconds: TimeInterval) {
         stop()
-        quoteTask = Task {
-            let parts = AudioParts.parts(meetingId: meetingID, in: Database.audioDirectory())
-            let result = await Task.detached(priority: .utility) { () -> (URL, Data, TimeInterval)? in
-                guard QuoteAudioClock.intactSequence(parts.map(\.lastPathComponent), meetingID: meetingID) else { return nil }
-                var durations: [TimeInterval] = []
-                for part in parts {
-                    guard let frames = try? EncryptedPhoneChunks.frameCount(AudioVault.phoneWAV(for: part)) else { return nil }
-                    durations.append(Double(frames) / 16000)
+        quoteStatus = "Checking saved audio…"
+        let parts = AudioParts.parts(meetingId: meetingID, in: Database.audioDirectory())
+        let verification = Task.detached(priority: .utility) { () -> QuoteResult in
+            QuoteAudioClock.verifiedPart(seconds: seconds, names: parts.map(\.lastPathComponent), meetingID: meetingID) { i in
+                guard !Task.isCancelled, let data = try? AudioVault.phoneWAV(for: parts[i]),
+                      let frames = try? EncryptedPhoneChunks.frameCount(data) else { return nil }
+                return (Double(frames) / 16000, data)
+            }
+        }
+        quoteVerification = verification
+        quoteTask = Task { [weak self] in
+            let result = await verification.value
+            guard let self, !Task.isCancelled else { return }
+            self.quoteTask = nil
+            self.quoteVerification = nil
+            switch result {
+            case let .success(match):
+                guard let p = try? AVAudioPlayer(data: match.payload), match.offset < p.duration else {
+                    self.quoteStatus = "This audio could not be played on this Mac."
+                    return
                 }
-                guard let location = QuoteAudioClock.part(seconds: seconds, lengths: durations),
-                      let data = try? AudioVault.phoneWAV(for: parts[location.index]) else { return nil }
-                return (parts[location.index], data, location.offset)
-            }.value
-            guard !Task.isCancelled, let (path, data, offset) = result,
-                  let p = try? AVAudioPlayer(data: data), offset < p.duration else { return }
-            p.delegate = self
-            p.currentTime = offset
-            player = p
-            playing = path
-            p.play()
+                p.delegate = self
+                p.currentTime = match.offset
+                guard p.play() else {
+                    self.quoteStatus = "This audio could not be played on this Mac."
+                    return
+                }
+                self.player = p
+                self.playing = parts[match.index]
+                self.quoteStatus = nil
+            case let .failure(problem):
+                self.quoteStatus = problem.message
+            }
         }
     }
 
     func stop() {
+        quoteVerification?.cancel(); quoteVerification = nil
         quoteTask?.cancel(); quoteTask = nil
-        player?.stop(); player = nil; playing = nil
+        player?.stop(); player = nil; playing = nil; quoteStatus = nil
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
